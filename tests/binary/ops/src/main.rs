@@ -769,6 +769,27 @@ fn runtime_casts() {
 
     assert!(opaque_u32(u32::MAX) as f64 == 4_294_967_295.0, "u32 to f64");
     assert!(opaque_u64(u64::MAX) as f64 == u64::MAX as f64, "u64 to f64");
+    for (midpoint, lower_bits) in [
+        ((1u64 << 62) + (1 << 38), 0x5e80_0000),
+        ((1u64 << 63) + (1 << 39), 0x5f00_0000),
+    ] {
+        assert_eq!((opaque_u64(midpoint) as f32).to_bits(), lower_bits);
+        assert_eq!(
+            (opaque_u64(midpoint + 1) as f32).to_bits(),
+            lower_bits + 1,
+            "u64 to f32 rounds above the midpoint"
+        );
+    }
+    let midpoint = (1u64 << 63) + (1 << 10);
+    assert_eq!(
+        (opaque_u64(midpoint) as f64).to_bits(),
+        0x43e0_0000_0000_0000
+    );
+    assert_eq!(
+        (opaque_u64(midpoint + 1) as f64).to_bits(),
+        0x43e0_0000_0000_0001,
+        "u64 to f64 rounds above the midpoint"
+    );
     assert!(
         opaque_i128(-(1i128 << 100)) as f64 == -(1i128 << 100) as f64,
         "i128 to f64"
