@@ -370,10 +370,17 @@ public final class Numbers {
     public static double u32ToF64(int value) { return (double) (value & 0xffffffffL); }
 
     public static double u64ToF64(long value) {
-        return value >= 0 ? (double) value : (double) (value >>> 1) * 2.0 + (value & 1L);
+        return value >= 0 ? (double) value : (double) halveUnsignedWithStickyBit(value) * 2.0;
     }
 
-    public static float u64ToF32(long value) { return (float) u64ToF64(value); }
+    public static float u64ToF32(long value) {
+        return value >= 0 ? (float) value : (float) halveUnsignedWithStickyBit(value) * 2.0f;
+    }
+
+    private static long halveUnsignedWithStickyBit(long value) {
+        // Keep a discarded low bit in the integer so the cast can distinguish a midpoint.
+        return (value >>> 1) | (value & 1L);
+    }
 
     public static int f32ToU32(float value) { return f64ToU32(value); }
     public static int f64ToU32(double value) {
