@@ -1,8 +1,6 @@
 //! Java mixin classfiles and the access interfaces their Rust bodies use.
 use super::*;
-use crate::annotations::ClassAnnotation;
 use crate::mixins::{Body, Field, Method, Mixin};
-use jvm::attributes::ParameterAnnotation;
 
 /// Returns the mixin class and, for class mixins with instance members, the
 /// access interface it implements.
@@ -129,43 +127,6 @@ fn descriptor(signature: &Signature) -> String {
     signature.to_jvm_descriptor_with_explicit_params()
 }
 
-fn parameter_annotation_attributes(
-    cp: &mut InternedConstantPool,
-    parameters: &[Vec<ClassAnnotation>],
-) -> jvm::Result<Vec<Attribute>> {
-    let mut visible = Vec::new();
-    let mut invisible = Vec::new();
-    for annotations in parameters {
-        let (mut seen, mut hidden) = (Vec::new(), Vec::new());
-        for attribute in crate::annotations::attributes(annotations, cp)? {
-            match attribute {
-                Attribute::RuntimeVisibleAnnotations { annotations, .. } => seen = annotations,
-                Attribute::RuntimeInvisibleAnnotations { annotations, .. } => hidden = annotations,
-                _ => {}
-            }
-        }
-        visible.push(ParameterAnnotation { annotations: seen });
-        invisible.push(ParameterAnnotation {
-            annotations: hidden,
-        });
-    }
-    let used = |list: &[ParameterAnnotation]| list.iter().any(|item| !item.annotations.is_empty());
-    let mut attributes = Vec::new();
-    if used(&visible) {
-        attributes.push(Attribute::RuntimeVisibleParameterAnnotations {
-            name_index: cp.add_utf8("RuntimeVisibleParameterAnnotations")?,
-            parameter_annotations: visible,
-        });
-    }
-    if used(&invisible) {
-        attributes.push(Attribute::RuntimeInvisibleParameterAnnotations {
-            name_index: cp.add_utf8("RuntimeInvisibleParameterAnnotations")?,
-            parameter_annotations: invisible,
-        });
-    }
-    Ok(attributes)
-}
-
 fn assertion_error(cp: &mut InternedConstantPool) -> jvm::Result<Vec<Instruction>> {
     let class = cp.add_class("java/lang/AssertionError")?;
     let init = cp.add_method_ref(class, "<init>", "()V")?;
@@ -234,7 +195,10 @@ fn create_method(
         )?);
     }
     attributes.extend(crate::annotations::attributes(&method.annotations, cp)?);
-    attributes.extend(parameter_annotation_attributes(cp, &method.parameters)?);
+    attributes.extend(crate::annotations::parameter_attributes(
+        &method.parameters,
+        cp,
+    )?);
     Ok(jvm::Method {
         access_flags: access,
         name_index: cp.add_utf8(&method.name)?,

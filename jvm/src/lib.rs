@@ -1161,7 +1161,23 @@ pub fn mixin_interface(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Adds a Java annotation to a Rust struct. Retention defaults to `runtime`.
+/// Reads the `#[jvm::annotation]`s on a struct's fields or a method's
+/// parameters when the item itself has none.
+#[proc_macro_attribute]
+pub fn annotations(args: TokenStream, item: TokenStream) -> TokenStream {
+    let args = TokenStream2::from(args);
+    let result = if args.is_empty() {
+        annotations::attach(None, item.into())
+    } else {
+        Err(syn::Error::new_spanned(
+            args,
+            "#[jvm::annotations] takes no arguments",
+        ))
+    };
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Adds a Java annotation to a Rust struct or method. Retention defaults to `runtime`.
 /// Use `class` or `source` to match the Java annotation's retention policy.
 #[proc_macro_attribute]
 pub fn annotation(args: TokenStream, item: TokenStream) -> TokenStream {

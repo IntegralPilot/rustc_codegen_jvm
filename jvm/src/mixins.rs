@@ -11,7 +11,7 @@ use super::*;
 use serde_json::{Value, json};
 use syn::{ImplItemFn, ItemImpl, ItemStruct, Visibility, parse_quote};
 
-fn is_jvm_attribute(attribute: &Attribute, name: &str) -> bool {
+pub(super) fn is_jvm_attribute(attribute: &Attribute, name: &str) -> bool {
     let segments = &attribute.path().segments;
     match segments.len() {
         1 => segments[0].ident == name,

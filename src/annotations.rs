@@ -1,15 +1,32 @@
-//! Java declaration annotations carried by Rust struct definitions.
+//! Java annotations carried by Rust structs, their fields and their methods.
 use jvm_compiler_core::classfile::constant_pool::InternedConstantPool;
 use ristretto_classfile::attributes::{
-    Annotation, AnnotationElement, AnnotationValuePair, Attribute,
+    Annotation, AnnotationElement, AnnotationValuePair, Attribute, ParameterAnnotation,
 };
 use rustc_hash::FxHashSet;
+use rustc_hir::def::DefKind;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::DefId;
 use serde::Deserialize;
 use std::sync::Arc;
 
-pub type ClassAnnotations = Option<Arc<Vec<ClassAnnotation>>>;
+pub type ClassAnnotations = Option<Arc<Declarations>>;
+
+/// Everything annotated in one struct declaration and its inherent impls.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Declarations {
+    pub class: Vec<ClassAnnotation>,
+    pub fields: Vec<(String, Vec<ClassAnnotation>)>,
+    pub methods: Vec<MethodAnnotations>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MethodAnnotations {
+    pub name: String,
+    pub method: Vec<ClassAnnotation>,
+    /// One list per parameter in the JVM descriptor.
+    pub parameters: Vec<Vec<ClassAnnotation>>,
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -49,11 +66,110 @@ enum Value {
     Array(Vec<Value>),
 }
 
-pub(crate) fn from_def(tcx: TyCtxt<'_>, def_id: DefId) -> ClassAnnotations {
+pub(crate) fn for_type(tcx: TyCtxt<'_>, def_id: DefId) -> ClassAnnotations {
+    let mut declarations = Declarations {
+        class: from_def(tcx, def_id),
+        ..Declarations::default()
+    };
+    if tcx.def_kind(def_id) == DefKind::Struct {
+        for field in &tcx.adt_def(def_id).non_enum_variant().fields {
+            let annotations = from_def(tcx, field.did);
+            if !annotations.is_empty() {
+                declarations
+                    .fields
+                    .push((field.ident(tcx).to_string(), annotations));
+            }
+        }
+    }
+    for &implementation in tcx.inherent_impls(def_id) {
+        for item in tcx.associated_items(implementation).in_definition_order() {
+            if !item.is_fn() {
+                continue;
+            }
+            let method = from_def(tcx, item.def_id);
+            let parameters = parameters(tcx, item.def_id, item.is_method());
+            if !method.is_empty() || parameters.iter().any(|list| !list.is_empty()) {
+                declarations.methods.push(MethodAnnotations {
+                    name: item.name().to_string(),
+                    method,
+                    parameters,
+                });
+            }
+        }
+    }
+    (declarations != Declarations::default()).then(|| Arc::new(declarations))
+}
+
+/// An annotation which no class file will carry is a mistake, not a no-op.
+pub(crate) fn check_targets(tcx: TyCtxt<'_>) {
+    for local in tcx.hir_crate_items(()).definitions() {
+        let def_id = local.to_def_id();
+        let kind = tcx.def_kind(def_id);
+        if !matches!(kind, DefKind::Fn | DefKind::AssocFn) {
+            continue;
+        }
+        let is_method = tcx
+            .opt_associated_item(def_id)
+            .is_some_and(|item| item.is_method());
+        if from_def(tcx, def_id).is_empty()
+            && parameters(tcx, def_id, is_method)
+                .iter()
+                .all(Vec::is_empty)
+        {
+            continue;
+        }
+        let parent = tcx.parent(def_id);
+        let in_struct = tcx.def_kind(parent) == (DefKind::Impl { of_trait: false })
+            && tcx
+                .type_of(parent)
+                .instantiate_identity()
+                .skip_norm_wip()
+                .ty_adt_def()
+                .is_some_and(|adt| adt.is_struct());
+        if !in_struct {
+            tcx.dcx().span_fatal(
+                tcx.def_span(def_id),
+                "Java method annotations are only supported in inherent impls of structs",
+            );
+        }
+    }
+}
+
+/// Parameter annotations of a local function, without its receiver.
+fn parameters(tcx: TyCtxt<'_>, def_id: DefId, is_method: bool) -> Vec<Vec<ClassAnnotation>> {
+    let Some(body) = def_id
+        .as_local()
+        .and_then(|local| tcx.hir_maybe_body_owned_by(local))
+    else {
+        return Vec::new();
+    };
+    body.params
+        .iter()
+        .skip(usize::from(is_method))
+        .map(|parameter| {
+            decode(
+                tcx,
+                def_id,
+                tcx.hir_attrs(parameter.hir_id),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn from_def(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<ClassAnnotation> {
+    #[allow(deprecated)]
+    let attributes = tcx.get_all_attrs(def_id);
+    decode(tcx, def_id, attributes)
+}
+
+fn decode(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+    attributes: &[rustc_attr_ir::Attribute],
+) -> Vec<ClassAnnotation> {
     let mut annotations = Vec::new();
     let mut types = FxHashSet::default();
-    #[allow(deprecated)]
-    for attr in tcx.get_all_attrs(def_id) {
+    for attr in attributes {
         let path = attr.path();
         if path.len() != 2 || path[0].as_str() != "jvm_codegen" || path[1].as_str() != "annotation"
         {
@@ -77,7 +193,45 @@ pub(crate) fn from_def(tcx: TyCtxt<'_>, def_id: DefId) -> ClassAnnotations {
         }
         annotations.push(annotation);
     }
-    (!annotations.is_empty()).then(|| Arc::new(annotations))
+    annotations
+}
+
+/// `RuntimeVisibleParameterAnnotations` and its invisible counterpart.
+pub(crate) fn parameter_attributes(
+    parameters: &[Vec<ClassAnnotation>],
+    cp: &mut InternedConstantPool,
+) -> jvm_compiler_core::classfile::Result<Vec<Attribute>> {
+    let mut visible = Vec::new();
+    let mut invisible = Vec::new();
+    for annotations in parameters {
+        let (mut seen, mut hidden) = (Vec::new(), Vec::new());
+        for attribute in attributes(annotations, cp)? {
+            match attribute {
+                Attribute::RuntimeVisibleAnnotations { annotations, .. } => seen = annotations,
+                Attribute::RuntimeInvisibleAnnotations { annotations, .. } => hidden = annotations,
+                _ => {}
+            }
+        }
+        visible.push(ParameterAnnotation { annotations: seen });
+        invisible.push(ParameterAnnotation {
+            annotations: hidden,
+        });
+    }
+    let used = |list: &[ParameterAnnotation]| list.iter().any(|item| !item.annotations.is_empty());
+    let mut result = Vec::new();
+    if used(&visible) {
+        result.push(Attribute::RuntimeVisibleParameterAnnotations {
+            name_index: cp.add_utf8("RuntimeVisibleParameterAnnotations")?,
+            parameter_annotations: visible,
+        });
+    }
+    if used(&invisible) {
+        result.push(Attribute::RuntimeInvisibleParameterAnnotations {
+            name_index: cp.add_utf8("RuntimeInvisibleParameterAnnotations")?,
+            parameter_annotations: invisible,
+        });
+    }
+    Ok(result)
 }
 
 pub(crate) fn attributes(

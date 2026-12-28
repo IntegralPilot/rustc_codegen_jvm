@@ -219,9 +219,7 @@ pub(crate) fn collect<'tcx>(tcx: TyCtxt<'tcx>, module: &mut lower1::context::Mod
             format!("rust_mixin_access/{crate_name}/{}", declaration.class)
         };
         let mut annotations = declaration.annotations;
-        if let Some(outer) = crate::annotations::from_def(tcx, def_id) {
-            annotations.extend(outer.iter().cloned());
-        }
+        annotations.extend(crate::annotations::from_def(tcx, def_id));
         if by_self.insert(access.clone(), mixins.len()).is_some() {
             tcx.dcx().span_fatal(
                 tcx.def_span(def_id),

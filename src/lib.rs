@@ -405,6 +405,7 @@ impl CodegenBackend for MyBackend {
                     empty_oomir_module(tcx, &crate_module_class, Arc::clone(&shared_lowering));
                 foreign_interfaces::lower_implementations(tcx, &mut export_module);
                 lower_public_library_exports(tcx, &mut export_module, &lowered_instances);
+                annotations::check_targets(tcx);
                 mixins::collect(tcx, &mut export_module);
                 emit_allocator_shims(tcx, &mut export_module);
                 let mut export_module = prepare_oomir_shard(export_module);
