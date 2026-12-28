@@ -407,29 +407,6 @@ public final class Pointer {
                     return Boolean.FALSE;
                 }
             };
-    private static final ClassValue<ManagedCopyPlan> MANAGED_COPY_PLANS =
-            new ClassValue<ManagedCopyPlan>() {
-                @Override
-                protected ManagedCopyPlan computeValue(Class<?> type) {
-                    Field[] fields = PUBLIC_INSTANCE_FIELDS.get(type);
-                    ManagedFieldPlan[] fieldPlans = new ManagedFieldPlan[fields.length];
-                    for (int index = 0; index < fields.length; index++) {
-                        try {
-                            fieldPlans[index] = new ManagedFieldPlan(fields[index]);
-                        } catch (IllegalAccessException error) {
-                            throw new IllegalStateException(
-                                    "could not access generated Rust value field", error);
-                        }
-                    }
-                    ConstructorPlan constructor = constructorWithArity(type, fields.length);
-                    Class<?>[] parameterTypes = constructor.parameterTypes;
-                    Object[] defaults = new Object[parameterTypes.length];
-                    for (int index = 0; index < parameterTypes.length; index++) {
-                        defaults[index] = defaultValue(parameterTypes[index]);
-                    }
-                    return new ManagedCopyPlan(fieldPlans, constructor, defaults);
-                }
-            };
     private static final Map<Object, Long> MANAGED_OBJECT_ADDRESSES = new WeakIdentityMap<>();
     private static final Map<Long, ManagedObjectReference> MANAGED_OBJECTS = new HashMap<>();
     private static final ReferenceQueue<Object> MANAGED_OBJECT_QUEUE = new ReferenceQueue<>();
@@ -1563,39 +1540,7 @@ public final class Pointer {
         }
     }
 
-    private static final class ManagedCopyPlan {
-        private final ManagedFieldPlan[] fields;
-        private final ConstructorPlan constructor;
-        private final Object[] defaults;
 
-        private ManagedCopyPlan(
-                ManagedFieldPlan[] fields, ConstructorPlan constructor, Object[] defaults) {
-            this.fields = fields;
-            this.constructor = constructor;
-            this.defaults = defaults;
-        }
-    }
-
-    private static final class ManagedFieldPlan {
-        private final MethodHandle getter;
-        private final MethodHandle setter;
-
-        private ManagedFieldPlan(Field field) throws IllegalAccessException {
-            MethodHandles.Lookup lookup = MethodHandles.lookup();
-            getter = lookup.unreflectGetter(field).asType(MethodType.methodType(
-                    Object.class, Object.class));
-            setter = lookup.unreflectSetter(field).asType(MethodType.methodType(
-                    void.class, Object.class, Object.class));
-        }
-
-        private Object get(Object owner) throws Throwable {
-            return (Object) getter.invokeExact(owner);
-        }
-
-        private void set(Object owner, Object value) throws Throwable {
-            setter.invokeExact(owner, value);
-        }
-    }
 
     private static final class ConstructorPlan {
         private final Constructor<?> reflection;
@@ -2210,16 +2155,9 @@ public final class Pointer {
             }
             return copy;
         }
-        try {
-            ManagedCopyPlan plan = MANAGED_COPY_PLANS.get(valueClass);
-            Object copy = plan.constructor.newInstance(plan.defaults);
-            for (ManagedFieldPlan field : plan.fields) {
-                field.set(copy, copyManagedValue(field.get(value)));
-            }
-            return copy;
-        } catch (Throwable error) {
-            throw new IllegalStateException("could not copy managed Rust value", error);
-        }
+        // Every Rust value class implements RustCopy, so this is an object
+        // that Java owns. Rust holds it by reference.
+        return value;
     }
 
     /**
