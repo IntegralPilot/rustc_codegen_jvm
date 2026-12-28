@@ -226,6 +226,23 @@ pub(crate) fn parameter_attributes(
     Ok(result)
 }
 
+/// Records which Java methods a class claims to implement, so that
+/// `JVM_CHECK_CLASSPATH` can tell a wrong signature from a method Java left to
+/// its default.
+pub(crate) fn declare_java_overrides(target: &mut ClassAnnotations, overrides: Vec<String>) {
+    let declarations = Arc::make_mut(target.get_or_insert_with(Default::default));
+    declarations.class.push(ClassAnnotation {
+        retention: Retention::Class,
+        annotation: AnnotationData {
+            class: "Lorg/rustlang/runtime/JavaOverrides;".to_string(),
+            elements: vec![(
+                "value".to_string(),
+                Value::Array(overrides.into_iter().map(Value::String).collect()),
+            )],
+        },
+    });
+}
+
 pub(crate) fn attributes(
     annotations: &[ClassAnnotation],
     cp: &mut InternedConstantPool,

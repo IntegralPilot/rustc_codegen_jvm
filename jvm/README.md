@@ -169,7 +169,8 @@ impl TitleScreenMixin {
 Set these in the environment of the build:
 
 - `JVM_CHECK_CLASSPATH=a.jar:b.jar` checks every reference leaving the jar
-  (bindings, interface implementations, `@Shadow` and injector targets) against
+  (bindings, interface implementations, `@Shadow` and injector targets), and every
+  method declared in a `#[jvm::interface]` trait you implement, against
   that classpath and fails the build on a mismatch. Needs JDK 24 or newer.
 - `JVM_SHRINK=1` drops the standard library classes and methods nothing in the
   jar can reach. Java code that calls into `org.rustlang.std`, `core` or `alloc`

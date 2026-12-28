@@ -39,6 +39,7 @@ public class ClasspathCheck {
             if (UNCHECKED.stream().anyMatch(model.thisClass().asInternalName()::startsWith)) continue;
             references(model);
             interfaces(model);
+            declaredOverrides(model);
             mixin(model);
         }
         problems.forEach(System.out::println);
@@ -163,6 +164,38 @@ public class ClasspathCheck {
                 if (method.flags().has(AccessFlag.ABSTRACT) && !implemented.contains(signature)) {
                     problems.add(dotted(model.thisClass().asInternalName()) + " does not implement "
                         + dotted(name) + "." + signature);
+                }
+            }
+        }
+    }
+
+    /** Methods `#[jvm::interface]` declares must be ones Java can dispatch to. */
+    static void declaredOverrides(ClassModel model) {
+        for (var annotation : annotations(model)) {
+            if (!annotation.className().stringValue().equals("Lorg/rustlang/runtime/JavaOverrides;")) continue;
+            for (var value : values(annotation, "value")) {
+                var declared = ((AnnotationValue.OfString) value).stringValue();
+                var hash = declared.indexOf('#');
+                var open = declared.indexOf('(', hash);
+                var owner = declared.substring(0, hash);
+                var name = declared.substring(hash + 1, open);
+                var type = declared.substring(open);
+                var target = find(owner);
+                // A missing interface is already reported by the hierarchy walk.
+                if (target == null) continue;
+                var similar = new ArrayList<String>();
+                var found = false;
+                for (var candidate : hierarchy(target)) {
+                    for (var method : candidate.methods()) {
+                        if (method.flags().has(AccessFlag.STATIC) || !method.methodName().equalsString(name)) continue;
+                        if (method.methodType().equalsString(type)) found = true;
+                        else similar.add(method.methodType().stringValue());
+                    }
+                }
+                if (!found) {
+                    problems.add(dotted(owner) + " has no method " + name + type + " (declared in #[jvm::interface], "
+                        + "implemented by " + dotted(model.thisClass().asInternalName()) + ")"
+                        + (similar.isEmpty() ? "" : "; it has " + String.join(", ", similar)));
                 }
             }
         }

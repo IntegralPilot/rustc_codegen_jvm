@@ -153,3 +153,37 @@ fn gaps_in_std_are_not_the_programs_mistake() {
     );
     crate::classpath::check(&std, std::ffi::OsStr::new("")).unwrap();
 }
+
+/// A wrong parameter type leaves a default method in place, so nothing is
+/// missing from the class: only the recorded declaration shows the mistake.
+#[test]
+fn declared_overrides_must_exist_in_the_java_interface() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = "package org.rustlang.runtime; public @interface JavaOverrides { String[] value(); }";
+    let api = "package lib; public interface Screen {
+        default void handle(String controller) {}
+    }";
+    let library = jar(temp.path(), "library", &[("lib/Screen.java", api)], &[]);
+    let program = |name: &str, declared: &str, parameter: &str| {
+        let source = format!(
+            "@org.rustlang.runtime.JavaOverrides(\"{declared}\")
+             public class {name} implements lib.Screen {{ public void handle({parameter} value) {{}} }}"
+        );
+        jar(
+            temp.path(),
+            name,
+            &[
+                (&format!("{name}.java"), &source),
+                ("org/rustlang/runtime/JavaOverrides.java", marker),
+            ],
+            &[&library],
+        )
+    };
+    let classpath = std::env::join_paths([&library]).unwrap();
+    let good = program("Good", "lib/Screen#handle(Ljava/lang/String;)V", "String");
+    crate::classpath::check(&good, &classpath).unwrap();
+    let bad = program("Bad", "lib/Screen#handle(Ljava/lang/Object;)V", "Object");
+    let error = crate::classpath::check(&bad, &classpath).unwrap_err().to_string();
+    assert!(error.contains("lib.Screen has no method handle(Ljava/lang/Object;)V"), "{error}");
+    assert!(error.contains("(Ljava/lang/String;)V"), "{error}");
+}

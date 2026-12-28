@@ -44,7 +44,7 @@ class Config:
     LINKER_RUST_SOURCES = [
         JAVA_LINKER_DIR / "Cargo.toml",
         JAVA_LINKER_DIR / "Cargo.lock",
-    ] + list(JAVA_LINKER_DIR.glob("src/**/*.rs")) + COMPILER_CORE_SOURCES
+    ] + list(JAVA_LINKER_DIR.glob("src/**/*.rs")) + list(JAVA_LINKER_DIR.glob("src/**/*.java")) + COMPILER_CORE_SOURCES
     CARGO_JVM_RUST_SOURCES = [
         CARGO_JVM_DIR / "Cargo.toml",
         CARGO_JVM_DIR / "Cargo.lock",

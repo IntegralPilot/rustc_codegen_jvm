@@ -160,6 +160,7 @@ pub(crate) fn register_implementations<'tcx>(
         return;
     }
     data_types.foreign_methods.insert(ty, HashMap::default());
+    let mut overrides = Vec::new();
     for trait_id in candidates {
         let trait_ref = TraitRef::new(tcx, trait_id, [ty]);
         if tcx
@@ -207,7 +208,32 @@ pub(crate) fn register_implementations<'tcx>(
             }
             // Queue methods that are reachable only from Java.
             data_types.function_name(tcx, instance);
+
+            let declared = tcx.instantiate_bound_regions_with_erased(
+                tcx.fn_sig(method.def_id)
+                    .instantiate(tcx, trait_ref.args)
+                    .skip_norm_wip(),
+            );
+            let mut lower = |ty| lower1::types::ty_to_oomir_type(ty, tcx, data_types, instance);
+            let mut signature = oomir::Signature {
+                params: declared
+                    .inputs()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &ty)| (format!("arg{index}"), lower(ty)))
+                    .collect(),
+                ret: Box::new(lower(declared.output())),
+                is_static: false,
+            };
+            erase(tcx, method.def_id, &mut signature);
+            let interface = interface_name(tcx, trait_id).unwrap();
+            overrides.push(format!("{interface}#{name}{}", signature.to_string()));
         }
+    }
+    if !overrides.is_empty()
+        && let Some(oomir::DataType::Class { annotations, .. }) = data_types.get_mut(class)
+    {
+        crate::annotations::declare_java_overrides(annotations, overrides);
     }
 }
 
