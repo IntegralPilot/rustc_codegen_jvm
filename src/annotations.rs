@@ -112,9 +112,7 @@ pub(crate) fn check_targets(tcx: TyCtxt<'_>) {
             .opt_associated_item(def_id)
             .is_some_and(|item| item.is_method());
         if from_def(tcx, def_id).is_empty()
-            && parameters(tcx, def_id, is_method)
-                .iter()
-                .all(Vec::is_empty)
+            && parameters(tcx, def_id, is_method).iter().all(Vec::is_empty)
         {
             continue;
         }
@@ -146,13 +144,7 @@ fn parameters(tcx: TyCtxt<'_>, def_id: DefId, is_method: bool) -> Vec<Vec<ClassA
     body.params
         .iter()
         .skip(usize::from(is_method))
-        .map(|parameter| {
-            decode(
-                tcx,
-                def_id,
-                tcx.hir_attrs(parameter.hir_id),
-            )
-        })
+        .map(|parameter| decode(tcx, def_id, tcx.hir_attrs(parameter.hir_id)))
         .collect()
 }
 

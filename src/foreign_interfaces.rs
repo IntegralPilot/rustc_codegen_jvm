@@ -42,8 +42,11 @@ pub(crate) fn erase(tcx: TyCtxt<'_>, def_id: DefId, signature: &mut oomir::Signa
     let Some(erasures) = attribute(tcx, declaration, "erased") else {
         return false;
     };
-    let mut erasures: Vec<Option<String>> = serde_json::from_str(&erasures)
-        .unwrap_or_else(|error| tcx.dcx().span_fatal(tcx.def_span(def_id), error.to_string()));
+    let mut erasures: Vec<Option<String>> =
+        serde_json::from_str(&erasures).unwrap_or_else(|error| {
+            tcx.dcx()
+                .span_fatal(tcx.def_span(def_id), error.to_string())
+        });
     if let Some(Some(class)) = erasures.pop() {
         *signature.ret = oomir::Type::Class(class);
     }
@@ -72,7 +75,13 @@ pub(crate) fn invoke<'tcx>(
     let cast = dest
         .clone()
         .filter(|_| *method_ty.ret != typed_return)
-        .map(|dest| (format!("{dest}_erased"), method_ty.ret.as_ref().clone(), dest));
+        .map(|dest| {
+            (
+                format!("{dest}_erased"),
+                method_ty.ret.as_ref().clone(),
+                dest,
+            )
+        });
     instructions.push(oomir::Instruction::InvokeInterface {
         class_name,
         method_name,

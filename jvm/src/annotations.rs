@@ -268,10 +268,7 @@ pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
     attach(Some(annotation), item)
 }
 
-pub(super) fn attach(
-    annotation: Option<Value>,
-    item: TokenStream2,
-) -> syn::Result<TokenStream2> {
+pub(super) fn attach(annotation: Option<Value>, item: TokenStream2) -> syn::Result<TokenStream2> {
     if let Ok(mut item) = syn::parse2::<syn::ItemStruct>(item.clone()) {
         for field in &mut item.fields {
             rewrite(&mut field.attrs)?;
