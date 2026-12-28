@@ -670,6 +670,37 @@ impl<'ast> Visit<'ast> for FindsSelf {
     }
 }
 
+enum Carrier {
+    Boxed,
+    Raw,
+}
+
+/// `Box<dyn Trait>` and `*mut dyn Trait` are a Java interface reference at the
+/// boundary; lowered as written they would be a wrapper class or a `Pointer`.
+fn trait_object(ty: &Type) -> Option<(&syn::TypeTraitObject, Carrier)> {
+    match ty {
+        Type::Ptr(pointer) => match pointer.elem.as_ref() {
+            Type::TraitObject(object) => Some((object, Carrier::Raw)),
+            _ => None,
+        },
+        Type::Path(path) if path.qself.is_none() => {
+            let segment = path.path.segments.last()?;
+            let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+                return None;
+            };
+            match arguments.args.first()? {
+                syn::GenericArgument::Type(Type::TraitObject(object))
+                    if segment.ident == "Box" && arguments.args.len() == 1 =>
+                {
+                    Some((object, Carrier::Boxed))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn wrapper_body(
     signature: &Signature,
     link: &str,
@@ -705,8 +736,21 @@ fn wrapper_body(
                 if let Some(replacer) = &mut replacer {
                     replacer.visit_type_mut(&mut ty);
                 }
-                hidden_inputs.push(quote! { #ident: #ty });
-                call_args.push(quote! { #ident });
+                match trait_object(&ty) {
+                    // Java takes the interface itself, and owns what it keeps.
+                    Some((object, Carrier::Boxed)) => {
+                        hidden_inputs.push(quote! { #ident: &mut (#object) });
+                        call_args.push(quote! { ::std::boxed::Box::leak(#ident) });
+                    }
+                    Some((object, Carrier::Raw)) => {
+                        hidden_inputs.push(quote! { #ident: &mut (#object) });
+                        call_args.push(quote! { &mut *(#ident as *mut (#object)) });
+                    }
+                    None => {
+                        hidden_inputs.push(quote! { #ident: #ty });
+                        call_args.push(quote! { #ident });
+                    }
+                }
             }
         }
     }
@@ -715,12 +759,22 @@ fn wrapper_body(
     if let Some(replacer) = &mut replacer {
         replacer.visit_return_type_mut(&mut output);
     }
+    let mut call = quote! { #hidden(#(#call_args),*) };
+    if let ReturnType::Type(arrow, ty) = &output
+        && let Some((object, carrier)) = trait_object(ty)
+    {
+        call = match carrier {
+            Carrier::Boxed => quote! { ::std::boxed::Box::from_raw(#call) },
+            Carrier::Raw => quote! { #call as *mut (#object) },
+        };
+        output = ReturnType::Type(*arrow, syn::parse_quote!(&'static mut (#object)));
+    }
     syn::parse2(quote! {{
         unsafe extern "C" {
             #[link_name = #link]
             fn #hidden(#(#hidden_inputs),*) #output;
         }
-        unsafe { #hidden(#(#call_args),*) }
+        unsafe { #call }
     }})
 }
 

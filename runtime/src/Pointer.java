@@ -6802,8 +6802,14 @@ public final class Pointer {
                 return attachTraitObjectCarrier(
                         dataPointer, reference, Long.BYTES, Long.BYTES);
             }
-            throw new IllegalArgumentException(
-                    "Rust trait-object reference has no dynamic metadata carrier");
+            // A Java implementation of the interface, handed back by a Java
+            // API. It is its own dynamic carrier, like a function pointer.
+            if (reference == null) {
+                return nullPointer();
+            }
+            Pointer dataPointer = cell(reference, Long.BYTES, null).retype(0);
+            return attachTraitObjectCarrier(
+                    dataPointer, reference, Long.BYTES, Long.BYTES);
         }
 
         TraitObjectCarrier carrier = (TraitObjectCarrier) reference;
@@ -10360,9 +10366,37 @@ public final class Pointer {
                 && (allocationCodecClassName == null
                         ? viewCodecClassName == null
                         : allocationCodecClassName.equals(viewCodecClassName))) {
-            return ((Cell) allocation).value;
+            Object value = ((Cell) allocation).value;
+            if (value != null || viewSize != 0) {
+                return value;
+            }
         }
-        return getObjectAsSlow(targetClassName);
+        Object value = getObjectAsSlow(targetClassName);
+        return value == null && viewSize == 0 ? zeroSizedValue(targetClassName) : value;
+    }
+
+    /** A fieldless Rust struct occupies no memory, so writing it stores nothing.
+     * All its values are equal: reading one back makes a fresh instance, which
+     * Java APIs can hold where they would otherwise receive {@code null}. */
+    private static Object zeroSizedValue(String className) {
+        if (className == null || className.isEmpty()) {
+            return null;
+        }
+        try {
+            Class<?> type = resolvedRuntimeClass(className);
+            if (!RustCopy.class.isAssignableFrom(type)) {
+                return null;
+            }
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    return null;
+                }
+            }
+            return type.getConstructor().newInstance();
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException(
+                    "could not recreate zero-sized Rust value " + className, error);
+        }
     }
 
     private Object getObjectAsSlow(String targetClassName) {
