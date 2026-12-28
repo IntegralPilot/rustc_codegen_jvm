@@ -93,6 +93,7 @@ fn empty_context() -> Context {
         relative_static_methods: Arc::default(),
         external_interfaces: HashSet::default(),
         statics: HashMap::default(),
+        mixins: Vec::new(),
     };
     Context::new(&module)
 }

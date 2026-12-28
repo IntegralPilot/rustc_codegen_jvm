@@ -59,6 +59,7 @@ pub struct Module<D = HashMap<String, DataType>> {
     /// JVM interfaces referenced by this shard but defined in another crate.
     pub external_interfaces: HashSet<String>,
     pub statics: HashMap<String, Static>,
+    pub mixins: Vec<crate::mixins::Mixin>,
 }
 
 impl<D> Module<D> {
@@ -76,6 +77,7 @@ impl<D> Module<D> {
             relative_static_methods: self.relative_static_methods,
             external_interfaces: self.external_interfaces,
             statics: self.statics,
+            mixins: self.mixins,
         }
     }
 

@@ -277,6 +277,12 @@ pub fn oomir_to_jvm_bytecode(
         );
     }
 
+    for mixin in &module.mixins {
+        for (name, bytes) in jvm_gen::create_mixin_classfiles(mixin)? {
+            output.emit(registry, name, bytes, crate::metrics::ClassOrigin::Module)?;
+        }
+    }
+
     let data_type_names = module
         .data_types
         .keys()

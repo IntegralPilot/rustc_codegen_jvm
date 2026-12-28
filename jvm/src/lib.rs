@@ -1139,7 +1139,27 @@ pub fn static_field(args: TokenStream, item: TokenStream) -> TokenStream {
 mod interface_tests;
 
 mod annotations;
+mod mixins;
 mod trait_bindings;
+
+/// Declares a Java mixin class.
+///
+/// Put `#[jvm::mixin("package.Name")]` on a struct listing its fields, then
+/// `#[jvm::mixin]` on the impl holding its methods.
+#[proc_macro_attribute]
+pub fn mixin(args: TokenStream, item: TokenStream) -> TokenStream {
+    mixins::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares a Java interface mixin, such as an `@Accessor`/`@Invoker` holder.
+#[proc_macro_attribute]
+pub fn mixin_interface(args: TokenStream, item: TokenStream) -> TokenStream {
+    mixins::expand_interface(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Adds a Java annotation to a Rust struct. Retention defaults to `runtime`.
 /// Use `class` or `source` to match the Java annotation's retention policy.

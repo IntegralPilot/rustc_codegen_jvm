@@ -240,13 +240,18 @@ fn number(expr: &Expr, negative: bool) -> syn::Result<Value> {
     .ok_or_else(invalid)
 }
 
-pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+/// The backend's description of one `#[jvm::annotation(...)]`.
+pub(super) fn parse(args: TokenStream2) -> syn::Result<Value> {
     let args: AnnotationArgs = syn::parse2(args)?;
+    Ok(json!({"retention": args.retention, "annotation": args.annotation}))
+}
+
+pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let annotation = parse(args)?;
     let mut item: syn::ItemStruct = syn::parse2(item).map_err(|error| {
         syn::Error::new(error.span(), "#[jvm::annotation] requires a Rust struct")
     })?;
-    let payload = json!({"retention": args.retention, "annotation": args.annotation}).to_string();
-    let payload = LitStr::new(&payload, item.span());
+    let payload = LitStr::new(&annotation.to_string(), item.span());
     item.attrs
         .push(syn::parse_quote!(#[jvm_codegen::annotation = #payload]));
     Ok(quote!(#item))

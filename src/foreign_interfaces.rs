@@ -6,7 +6,7 @@ use rustc_middle::ty::{
 };
 use rustc_span::def_id::DefId;
 
-fn attribute(tcx: TyCtxt<'_>, def_id: DefId, name: &str) -> Option<String> {
+pub(crate) fn attribute(tcx: TyCtxt<'_>, def_id: DefId, name: &str) -> Option<String> {
     #[allow(deprecated)]
     tcx.get_all_attrs(def_id).iter().find_map(|attr| {
         let path = attr.path();
