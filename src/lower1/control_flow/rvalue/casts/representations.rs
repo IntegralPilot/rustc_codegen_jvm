@@ -61,7 +61,65 @@ impl<'tcx> PreparedCast<'_, 'tcx> {
             None
         });
 
-        if callable_closure_bridge {
+        // A pointer or reference to an opaque Java type is the object reference
+        // itself. Erasing it to an ordinary pointer (as generic `core` code does
+        // in `is_null` or `cast`) goes through the object's address.
+        let is_java_object = |mir_ty: rustc_middle::ty::Ty<'tcx>, ty: &oomir::Type| {
+            matches!(
+                mir_ty.kind(),
+                TyKind::Ref(_, pointee, _) | TyKind::RawPtr(pointee, _)
+                    if matches!(pointee.kind(), TyKind::Foreign(_))
+            ) && matches!(ty, oomir::Type::Class(_))
+        };
+        let java_to_pointer = is_java_object(source_mir_ty, &oomir_source_type)
+            && matches!(oomir_target_type, oomir::Type::Pointer(_));
+        let pointer_to_java = matches!(oomir_source_type, oomir::Type::Pointer(_))
+            && is_java_object(resolved_target_mir_ty, &oomir_target_type);
+
+        if java_to_pointer {
+            instructions.push(oomir::Instruction::InvokeStatic {
+                dest: Some(temp_cast_var.clone()),
+                class_name: oomir::POINTER_CLASS.to_string(),
+                method_name: "fromForeignObject".to_string(),
+                method_ty: oomir::Signature {
+                    params: vec![
+                        (
+                            "object".to_string(),
+                            oomir::Type::Class("java/lang/Object".to_string()),
+                        ),
+                        ("view_size".to_string(), oomir::Type::U64),
+                    ],
+                    ret: Box::new(oomir_target_type.clone()),
+                    is_static: true,
+                },
+                args: vec![
+                    oomir_operand,
+                    pointer_view_size_operand(resolved_target_mir_ty, tcx, instance),
+                ],
+            });
+        } else if pointer_to_java {
+            let object = format!("{temp_cast_var}_object");
+            let object_type = oomir::Type::Class("java/lang/Object".to_string());
+            instructions.push(oomir::Instruction::InvokeStatic {
+                dest: Some(object.clone()),
+                class_name: oomir::POINTER_CLASS.to_string(),
+                method_name: "toForeignObject".to_string(),
+                method_ty: oomir::Signature {
+                    params: vec![("pointer".to_string(), oomir_source_type.clone())],
+                    ret: Box::new(object_type.clone()),
+                    is_static: true,
+                },
+                args: vec![oomir_operand],
+            });
+            instructions.push(oomir::Instruction::Cast {
+                op: oomir::Operand::Variable {
+                    name: object,
+                    ty: object_type,
+                },
+                ty: oomir_target_type.clone(),
+                dest: temp_cast_var.clone(),
+            });
+        } else if callable_closure_bridge {
             instructions.push(oomir::Instruction::Cast {
                 op: oomir_operand,
                 ty: oomir_target_type.clone(),

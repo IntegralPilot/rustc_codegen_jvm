@@ -6445,6 +6445,19 @@ public final class Pointer {
         }
     }
 
+    /** An ordinary pointer standing for an opaque Java object, such as the one
+     * {@code ptr.cast::<u8>()} makes from a pointer to a Java class. */
+    public static Pointer fromForeignObject(Object value, long viewSize) {
+        return value == null
+                ? nullPointer(viewSize)
+                : fromAddress(managedObjectAddress(value), viewSize, null);
+    }
+
+    /** The Java object behind {@link #fromForeignObject}, or null. */
+    public static Object toForeignObject(Pointer pointer) {
+        return managedObjectFromAddress(address(pointer));
+    }
+
     public static Object managedObjectFromAddress(long address) {
         if (address == 0) {
             return null;
