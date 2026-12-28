@@ -37,13 +37,16 @@ pub(super) fn interface<'tcx>(
         });
     } else {
         // The method is from an interface - use InvokeInterface
-        instructions.push(oomir::Instruction::InvokeInterface {
-            class_name: interface_name,
-            method_name: interface_method_name,
-            method_ty: method_signature,
-            args: method_args,
-            dest: effective_dest,
-            operand: receiver_operand,
-        });
+        crate::foreign_interfaces::invoke(
+            tcx,
+            func_instance.def_id(),
+            instructions,
+            interface_name,
+            interface_method_name,
+            method_signature,
+            method_args,
+            effective_dest,
+            receiver_operand,
+        );
     }
 }

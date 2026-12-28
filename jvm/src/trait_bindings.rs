@@ -89,6 +89,26 @@ pub(super) fn expand(args: &Args, mut item: syn::ItemTrait) -> syn::Result<syn::
                 ));
             }
         }
+        // One entry per parameter, then one for the return value.
+        let mut erasures = Vec::new();
+        for input in method.sig.inputs.iter_mut().skip(1) {
+            if let FnArg::Typed(typed) = input {
+                erasures.push(erasure(&typed.attrs)?);
+                typed
+                    .attrs
+                    .retain(|attr| !mixins::is_jvm_attribute(attr, "erased"));
+            }
+        }
+        erasures.push(erasure(&method.attrs)?);
+        method
+            .attrs
+            .retain(|attr| !mixins::is_jvm_attribute(attr, "erased"));
+        if erasures.iter().any(Option::is_some) {
+            let erasures = serde_json::to_string(&erasures).expect("strings serialize");
+            method
+                .attrs
+                .push(syn::parse_quote!(#[jvm_codegen::erased = #erasures]));
+        }
         for attr in std::mem::take(&mut method.attrs) {
             if let Some(kind) = BindingKind::from_attribute(&attr) {
                 if binding_seen || kind? != BindingKind::Method {
@@ -115,13 +135,13 @@ pub(super) fn expand(args: &Args, mut item: syn::ItemTrait) -> syn::Result<syn::
         }
         if name.contains(['.', ';', '[', '/', '<', '>']) {
             return Err(syn::Error::new_spanned(
-                &sig.ident,
+                &method.sig.ident,
                 "invalid JVM interface method name",
             ));
         }
         if !names.insert(name.clone()) {
             return Err(syn::Error::new_spanned(
-                &sig.ident,
+                &method.sig.ident,
                 "overloaded foreign interface methods are not supported",
             ));
         }

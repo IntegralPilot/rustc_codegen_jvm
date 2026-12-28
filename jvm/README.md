@@ -108,3 +108,19 @@ impl StringBuilder {
     pub fn append_code_point(&mut self, code_point: i32) -> *mut Self {}
 }
 ```
+
+## Java generics
+
+Java erases type parameters, so a generic method's descriptor says `Object`
+(or the bound). `#[jvm::erased]` marks a parameter or return value whose Rust
+type is more precise than that; `#[jvm::erased("java.lang.Number")]` names the
+bound. It works on class bindings and on `#[jvm::interface]` methods. Values are
+checked as they cross into Rust.
+
+```rust,ignore
+#[jvm::interface("java.util.function.Function")]
+pub trait Function {
+    #[jvm::erased]
+    fn apply(&mut self, #[jvm::erased] value: *const JString) -> *const JString;
+}
+```

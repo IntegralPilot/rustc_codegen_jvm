@@ -155,7 +155,7 @@ fn expand_struct(class: String, mut item: ItemStruct) -> syn::Result<TokenStream
                 ];
                 let concrete: Type = parse_quote!(#ident);
                 for (signature, link) in signatures {
-                    let body = wrapper_body(&signature, &link, Some(&concrete))?;
+                    let body = wrapper_body(&signature, &link, Some(&concrete), None)?;
                     accessors.push(quote!(#[allow(dead_code)] pub #signature #body));
                 }
                 // The marker keeps the declared types for the backend.
@@ -286,7 +286,7 @@ impl Method {
         let mut binding = self.function.clone();
         binding.vis = parse_quote!(pub);
         binding.attrs.push(parse_quote!(#[allow(dead_code)]));
-        binding.block = wrapper_body(&binding.sig, link, Some(concrete))?;
+        binding.block = wrapper_body(&binding.sig, link, Some(concrete), None)?;
         Ok(binding)
     }
 }

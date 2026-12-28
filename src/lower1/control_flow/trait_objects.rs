@@ -557,15 +557,38 @@ pub(crate) fn ensure_trait_object_adapter_class_for_pointees<'tcx>(
                 )
             });
 
+        let mut erased = oomir::Signature {
+            params: target_params.clone(),
+            ret: Box::new(return_ty.clone()),
+            is_static: false,
+        };
+        let is_erased = crate::foreign_interfaces::erase(tcx, method_def_id, &mut erased);
+        let mut argument_casts = Vec::new();
         let mut call_args = vec![receiver_operand.clone()];
         call_args.extend(
             target_params
                 .iter()
                 .enumerate()
                 .skip(1)
-                .map(|(index, (_, ty))| oomir::Operand::Variable {
-                    name: format!("_{}", index + 1),
-                    ty: ty.clone(),
+                .map(|(index, (_, ty))| {
+                    let mut name = format!("_{}", index + 1);
+                    let erased_ty = &erased.params[index].1;
+                    if erased_ty != ty {
+                        let typed = format!("{name}_typed");
+                        argument_casts.push(oomir::Instruction::Cast {
+                            op: oomir::Operand::Variable {
+                                name,
+                                ty: erased_ty.clone(),
+                            },
+                            ty: ty.clone(),
+                            dest: typed.clone(),
+                        });
+                        name = typed;
+                    }
+                    oomir::Operand::Variable {
+                        name,
+                        ty: ty.clone(),
+                    }
                 }),
         );
         let call_dest = return_ty.has_jvm_value().then(|| "_ret".to_string());
@@ -592,7 +615,11 @@ pub(crate) fn ensure_trait_object_adapter_class_for_pointees<'tcx>(
         };
         let call = match &target_receiver_ty {
             oomir::Type::Pointer(inner) | oomir::Type::Reference(inner)
-                if matches!(inner.as_ref(), oomir::Type::Class(_)) && receiver_has_interface =>
+                // The class method of an erased trait has Java's descriptor,
+                // so call the Rust function itself.
+                if matches!(inner.as_ref(), oomir::Type::Class(_))
+                    && receiver_has_interface
+                    && !is_erased =>
             {
                 let oomir::Type::Class(receiver_class) = inner.as_ref() else {
                     unreachable!()
@@ -641,6 +668,7 @@ pub(crate) fn ensure_trait_object_adapter_class_for_pointees<'tcx>(
         };
         let mut instructions = vec![get_payload];
         instructions.extend(receiver_setup);
+        instructions.extend(argument_casts);
         instructions.extend([
             call,
             oomir::Instruction::Return {
@@ -651,12 +679,13 @@ pub(crate) fn ensure_trait_object_adapter_class_for_pointees<'tcx>(
             },
         ]);
 
-        let interface_params = target_params.into_iter().skip(1).collect::<Vec<_>>();
+        let interface_params = erased.params.into_iter().skip(1).collect::<Vec<_>>();
+        let erased_return = *erased.ret;
         interface_methods.insert(
             method_name.clone(),
             oomir::Signature {
                 params: interface_params.clone(),
-                ret: Box::new(return_ty.clone()),
+                ret: Box::new(erased_return.clone()),
                 is_static: false,
             },
         );
@@ -673,7 +702,7 @@ pub(crate) fn ensure_trait_object_adapter_class_for_pointees<'tcx>(
                     ))
                     .chain(interface_params)
                     .collect(),
-                    ret: Box::new(return_ty),
+                    ret: Box::new(erased_return),
                     is_static: false,
                 },
                 body: oomir::CodeBlock {
