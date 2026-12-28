@@ -68,6 +68,27 @@ pub(super) fn expand(args: &Args, mut item: syn::ItemTrait) -> syn::Result<syn::
         let mut name = rename.apply(&raw_ident_name(&sig.ident));
         let mut binding_seen = false;
         let mut attrs = Vec::new();
+        // Java calls these, so nothing can convert the carrier on the way.
+        let signature_types = sig
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                FnArg::Typed(typed) => Some(typed.ty.as_ref()),
+                FnArg::Receiver(_) => None,
+            })
+            .chain(match &sig.output {
+                ReturnType::Type(_, ty) => Some(ty.as_ref()),
+                ReturnType::Default => None,
+            });
+        for ty in signature_types {
+            if trait_object(ty).is_some() {
+                return Err(syn::Error::new_spanned(
+                    ty,
+                    "Java would not see the interface here: `Box<dyn _>` is a wrapper class \
+                     and `*mut dyn _` a Pointer; use `&'static mut dyn _` (with `Box::leak`)",
+                ));
+            }
+        }
         for attr in std::mem::take(&mut method.attrs) {
             if let Some(kind) = BindingKind::from_attribute(&attr) {
                 if binding_seen || kind? != BindingKind::Method {
@@ -215,6 +236,16 @@ mod tests {
                 trait Invalid {
                     #[jvm::method("<init>")]
                     fn call(&self);
+                }
+            ),
+            quote!(
+                trait Invalid {
+                    fn call(&mut self) -> Box<dyn Runnable>;
+                }
+            ),
+            quote!(
+                trait Invalid {
+                    fn call(&mut self, value: *mut dyn Runnable);
                 }
             ),
         ] {
