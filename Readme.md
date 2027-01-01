@@ -459,6 +459,16 @@ Beyond `core` and `alloc`, a large amount of the `std` is supported too, though 
 
 Compiled JAR files emit rich JVM metadata (`LineNumberTable`, parameter names, nested class info), ensuring seamless IDE integration (autocomplete, tooltips, refactoring) in IntelliJ IDEA and detailed stack traces during debugging or profiling with JFR.
 
+## Android
+
+Jars can be converted to DEX with D8 or R8. The minimum is Android 9
+(`--min-api 28`): generated constants load method handles, which older releases
+cannot do, and D8 only warns about it while the affected methods fail on the
+device. `ClassValue` and `LambdaMetafactory` are missing from Android; the
+runtime does without them, and its jar carries the `-dontwarn` rules R8 needs.
+For R8, also build with `JVM_SHRINK=1`: `std` refers to some `f128` functions
+the runtime does not have, which R8 reports as missing unless they are dropped.
+
 ## Current Limitations
 
 * Java NIO's `DirectoryStream` does not expose the native directory-entry type (`d_type`). `DirEntry::file_type` therefore performs a no-follow metadata lookup.

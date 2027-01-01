@@ -1,7 +1,6 @@
 package org.rustlang.runtime;
 
 import java.lang.invoke.CallSite;
-import java.lang.invoke.LambdaMetafactory;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
@@ -300,29 +299,29 @@ public final class Pointer {
             new ConcurrentHashMap<>();
     private static final Map<ClassLoader, ConcurrentHashMap<String, Class<?>>> RESOLVED_CLASSES =
             new IdentityHashMap<>();
-    private static final ClassValue<ConcurrentHashMap<String, Field>> INSTANCE_FIELDS =
-            new ClassValue<ConcurrentHashMap<String, Field>>() {
+    private static final ClassCache<ConcurrentHashMap<String, Field>> INSTANCE_FIELDS =
+            new ClassCache<ConcurrentHashMap<String, Field>>() {
                 @Override
                 protected ConcurrentHashMap<String, Field> computeValue(Class<?> type) {
                     return new ConcurrentHashMap<>();
                 }
             };
-    private static final ClassValue<ConcurrentHashMap<String, FieldAccess>> FIELD_ACCESSORS =
-            new ClassValue<ConcurrentHashMap<String, FieldAccess>>() {
+    private static final ClassCache<ConcurrentHashMap<String, FieldAccess>> FIELD_ACCESSORS =
+            new ClassCache<ConcurrentHashMap<String, FieldAccess>>() {
                 @Override
                 protected ConcurrentHashMap<String, FieldAccess> computeValue(Class<?> type) {
                     return new ConcurrentHashMap<>();
                 }
             };
-    private static final ClassValue<SliceAccess> SLICE_ACCESSES =
-            new ClassValue<SliceAccess>() {
+    private static final ClassCache<SliceAccess> SLICE_ACCESSES =
+            new ClassCache<SliceAccess>() {
                 @Override
                 protected SliceAccess computeValue(Class<?> type) {
                     return new SliceAccess(type);
                 }
             };
-    private static final ClassValue<Field[]> PUBLIC_INSTANCE_FIELDS =
-            new ClassValue<Field[]>() {
+    private static final ClassCache<Field[]> PUBLIC_INSTANCE_FIELDS =
+            new ClassCache<Field[]>() {
                 @Override
                 protected Field[] computeValue(Class<?> type) {
                     Field[] all = type.getFields();
@@ -345,8 +344,8 @@ public final class Pointer {
                     return fields;
                 }
             };
-    private static final ClassValue<Map<Integer, ConstructorPlan>> PUBLIC_CONSTRUCTORS_BY_ARITY =
-            new ClassValue<Map<Integer, ConstructorPlan>>() {
+    private static final ClassCache<Map<Integer, ConstructorPlan>> PUBLIC_CONSTRUCTORS_BY_ARITY =
+            new ClassCache<Map<Integer, ConstructorPlan>>() {
                 @Override
                 protected Map<Integer, ConstructorPlan> computeValue(Class<?> type) {
                     Map<Integer, ConstructorPlan> constructors = new HashMap<>();
@@ -364,8 +363,8 @@ public final class Pointer {
                     return constructors;
                 }
             };
-    private static final ClassValue<Constructor<?>> SLICE_VIEW_CONSTRUCTORS =
-            new ClassValue<Constructor<?>>() {
+    private static final ClassCache<Constructor<?>> SLICE_VIEW_CONSTRUCTORS =
+            new ClassCache<Constructor<?>>() {
                 @Override
                 protected Constructor<?> computeValue(Class<?> type) {
                     try {
@@ -379,8 +378,8 @@ public final class Pointer {
                     }
                 }
             };
-    private static final ClassValue<Constructor<?>> LONG_SLICE_VIEW_CONSTRUCTORS =
-            new ClassValue<Constructor<?>>() {
+    private static final ClassCache<Constructor<?>> LONG_SLICE_VIEW_CONSTRUCTORS =
+            new ClassCache<Constructor<?>>() {
                 @Override
                 protected Constructor<?> computeValue(Class<?> type) {
                     try {
@@ -394,8 +393,8 @@ public final class Pointer {
                     }
                 }
             };
-    private static final ClassValue<Boolean> RUST_FUNCTION_POINTER_TYPES =
-            new ClassValue<Boolean>() {
+    private static final ClassCache<Boolean> RUST_FUNCTION_POINTER_TYPES =
+            new ClassCache<Boolean>() {
                 @Override
                 protected Boolean computeValue(Class<?> type) {
                     for (Class<?> implementedInterface : type.getInterfaces()) {
@@ -1818,7 +1817,10 @@ public final class Pointer {
             MethodHandle implementation,
             MethodType instantiatedType)
             throws Throwable {
-        CallSite site = LambdaMetafactory.metafactory(
+        if (!Platform.LAMBDA_METAFACTORY) {
+            return handleAdapter(interfaceType, implementation);
+        }
+        CallSite site = JvmLambdas.metafactory(
                 lookup,
                 methodName,
                 MethodType.methodType(interfaceType),
@@ -1826,6 +1828,33 @@ public final class Pointer {
                 implementation,
                 instantiatedType);
         return site.getTarget().invoke();
+    }
+
+    /** The codec interfaces over a method handle, without generating classes. */
+    private static Object handleAdapter(Class<?> interfaceType, MethodHandle implementation) {
+        MethodHandle handle = implementation.asType(implementation.type().generic());
+        if (interfaceType == CodecEncoder.class) {
+            return (CodecEncoder) value -> (byte[]) invokeHandle(handle, value);
+        }
+        if (interfaceType == CodecDecoder.class) {
+            return (CodecDecoder) bytes -> invokeHandle(handle, bytes);
+        }
+        if (interfaceType == CodecRangeDecoder.class) {
+            return (CodecRangeDecoder) (bytes, offset) -> invokeHandle(handle, bytes, offset);
+        }
+        if (interfaceType == CodecBinder.class) {
+            return (CodecBinder) (pointer, value) -> invokeHandle(handle, pointer, value);
+        }
+        throw new IllegalArgumentException("no adapter for " + interfaceType.getName());
+    }
+
+    private static Object invokeHandle(MethodHandle handle, Object... arguments) {
+        try {
+            return handle.invokeWithArguments(arguments);
+        } catch (Throwable failure) {
+            rethrowUnchecked(failure);
+            return null;
+        }
     }
 
     private static final class RepeatedArrayState {
@@ -5451,7 +5480,7 @@ public final class Pointer {
     // A union (possibly inside transparent wrappers) has no independently
     // mutable Java fields for the Rust value. Its decoded carrier can remain
     // authoritative, which is also necessary for atomics inside MaybeUninit.
-    private static final ClassValue<Boolean> BYTE_STORAGE_CARRIERS = new ClassValue<Boolean>() {
+    private static final ClassCache<Boolean> BYTE_STORAGE_CARRIERS = new ClassCache<Boolean>() {
         protected Boolean computeValue(Class<?> type) {
             Set<Class<?>> visited = new HashSet<>();
             while (visited.add(type)) {

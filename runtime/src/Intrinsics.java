@@ -56,8 +56,8 @@ public final class Intrinsics {
         }
     }
 
-    private static final ClassValue<SimdPlan> SIMD_PLANS =
-            new ClassValue<SimdPlan>() {
+    private static final ClassCache<SimdPlan> SIMD_PLANS =
+            new ClassCache<SimdPlan>() {
                 @Override
                 protected SimdPlan computeValue(Class<?> type) {
                     return new SimdPlan(type);
