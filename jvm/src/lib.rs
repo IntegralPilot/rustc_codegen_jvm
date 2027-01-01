@@ -156,6 +156,8 @@ impl BindingKind {
             "constructor" => Ok(Self::Constructor),
             "field" => Ok(Self::Field),
             "static_field" => Ok(Self::StaticField),
+            // A modifier of a binding, not a binding.
+            "erased" => return None,
             "static" if qualified => Err(syn::Error::new_spanned(
                 attribute,
                 "use `#[jvm::static_method]`; `static` is a Rust keyword",
@@ -670,10 +672,66 @@ impl<'ast> Visit<'ast> for FindsSelf {
     }
 }
 
+enum Carrier {
+    Boxed,
+    Raw,
+}
+
+/// `Box<dyn Trait>` and `*mut dyn Trait` are a Java interface reference at the
+/// boundary; lowered as written they would be a wrapper class or a `Pointer`.
+fn trait_object(ty: &Type) -> Option<(&syn::TypeTraitObject, Carrier)> {
+    match ty {
+        Type::Ptr(pointer) => match pointer.elem.as_ref() {
+            Type::TraitObject(object) => Some((object, Carrier::Raw)),
+            _ => None,
+        },
+        Type::Path(path) if path.qself.is_none() => {
+            let segment = path.path.segments.last()?;
+            let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+                return None;
+            };
+            match arguments.args.first()? {
+                syn::GenericArgument::Type(Type::TraitObject(object))
+                    if segment.ident == "Box" && arguments.args.len() == 1 =>
+                {
+                    Some((object, Carrier::Boxed))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The class written in `#[jvm::erased]` or `#[jvm::erased("bound.Class")]`:
+/// what Java's erased signature says where Rust names a more precise type.
+fn erasure(attributes: &[Attribute]) -> syn::Result<Option<String>> {
+    for attribute in attributes {
+        if mixins::is_jvm_attribute(attribute, "erased") {
+            let class = match &attribute.meta {
+                Meta::Path(_) => "java/lang/Object".to_string(),
+                _ => normalize_class(&nonempty(&attribute.parse_args()?, "class name")?),
+            };
+            return Ok(Some(class));
+        }
+    }
+    Ok(None)
+}
+
+fn erased_type(class: String, declarations: &mut Vec<TokenStream2>) -> Ident {
+    let ident = format_ident!("__JvmErased{}", declarations.len());
+    declarations.push(quote! {
+        #[link_name = #class]
+        type #ident;
+    });
+    ident
+}
+
 fn wrapper_body(
     signature: &Signature,
     link: &str,
     concrete: Option<&Type>,
+    erased_return: Option<String>,
 ) -> syn::Result<syn::Block> {
     validate_wrapper_signature(signature)?;
     let hidden = format_ident!("__jvm_{}", signature.ident);
@@ -682,6 +740,7 @@ fn wrapper_body(
     });
     let mut hidden_inputs = Vec::new();
     let mut call_args = Vec::new();
+    let mut erased_types = Vec::new();
 
     for input in &signature.inputs {
         match input {
@@ -696,6 +755,15 @@ fn wrapper_body(
                 hidden_inputs.push(quote! { __this: &#mutability #concrete });
                 call_args.push(quote! { self });
             }
+            FnArg::Typed(typed) if erasure(&typed.attrs)?.is_some() => {
+                let Pat::Ident(pattern) = typed.pat.as_ref() else {
+                    unreachable!("validated by validate_wrapper_signature")
+                };
+                let ident = &pattern.ident;
+                let erased = erased_type(erasure(&typed.attrs)?.unwrap(), &mut erased_types);
+                hidden_inputs.push(quote! { #ident: *const #erased });
+                call_args.push(quote! { #ident as *const #erased });
+            }
             FnArg::Typed(typed) => {
                 let Pat::Ident(pattern) = typed.pat.as_ref() else {
                     unreachable!("validated by validate_wrapper_signature")
@@ -705,8 +773,21 @@ fn wrapper_body(
                 if let Some(replacer) = &mut replacer {
                     replacer.visit_type_mut(&mut ty);
                 }
-                hidden_inputs.push(quote! { #ident: #ty });
-                call_args.push(quote! { #ident });
+                match trait_object(&ty) {
+                    // Java takes the interface itself, and owns what it keeps.
+                    Some((object, Carrier::Boxed)) => {
+                        hidden_inputs.push(quote! { #ident: &mut (#object) });
+                        call_args.push(quote! { ::std::boxed::Box::leak(#ident) });
+                    }
+                    Some((object, Carrier::Raw)) => {
+                        hidden_inputs.push(quote! { #ident: &mut (#object) });
+                        call_args.push(quote! { &mut *(#ident as *mut (#object)) });
+                    }
+                    None => {
+                        hidden_inputs.push(quote! { #ident: #ty });
+                        call_args.push(quote! { #ident });
+                    }
+                }
             }
         }
     }
@@ -715,12 +796,32 @@ fn wrapper_body(
     if let Some(replacer) = &mut replacer {
         replacer.visit_return_type_mut(&mut output);
     }
+    let mut call = quote! { #hidden(#(#call_args),*) };
+    if let ReturnType::Type(arrow, ty) = &output
+        && let Some((object, carrier)) = trait_object(ty)
+    {
+        call = match carrier {
+            Carrier::Boxed => quote! { ::std::boxed::Box::from_raw(#call) },
+            Carrier::Raw => quote! { #call as *mut (#object) },
+        };
+        output = ReturnType::Type(*arrow, syn::parse_quote!(&'static mut (#object)));
+    }
+    if let Some(bound) = erased_return
+        && let ReturnType::Type(arrow, ty) = &output
+    {
+        let ty = ty.clone();
+        let erased = erased_type(bound, &mut erased_types);
+        // A pointer cast between Java classes is a checked cast.
+        call = quote! { #call as #ty };
+        output = ReturnType::Type(*arrow, syn::parse_quote!(*const #erased));
+    }
     syn::parse2(quote! {{
         unsafe extern "C" {
+            #(#erased_types)*
             #[link_name = #link]
             fn #hidden(#(#hidden_inputs),*) #output;
         }
-        unsafe { #hidden(#(#call_args),*) }
+        unsafe { #call }
     }})
 }
 
@@ -739,13 +840,30 @@ fn wrap_impl_function(
             ));
         }
     }
-    function.block = wrapper_body(&function.sig, link, concrete)?;
+    function.block = wrapper_body(&function.sig, link, concrete, erasure(&function.attrs)?)?;
+    strip_erasure(&mut function.attrs, &mut function.sig);
     Ok(function)
 }
 
 fn wrap_item_function(mut function: ItemFn, link: &str) -> syn::Result<ItemFn> {
-    function.block = Box::new(wrapper_body(&function.sig, link, None)?);
+    function.block = Box::new(wrapper_body(
+        &function.sig,
+        link,
+        None,
+        erasure(&function.attrs)?,
+    )?);
+    strip_erasure(&mut function.attrs, &mut function.sig);
     Ok(function)
+}
+
+fn strip_erasure(attributes: &mut Vec<Attribute>, signature: &mut Signature) {
+    let kept = |attribute: &Attribute| !mixins::is_jvm_attribute(attribute, "erased");
+    attributes.retain(kept);
+    for input in &mut signature.inputs {
+        if let FnArg::Typed(typed) = input {
+            typed.attrs.retain(kept);
+        }
+    }
 }
 
 fn concrete_impl_type(impl_block: &syn::ItemImpl) -> syn::Result<Type> {
@@ -1139,9 +1257,45 @@ pub fn static_field(args: TokenStream, item: TokenStream) -> TokenStream {
 mod interface_tests;
 
 mod annotations;
+mod mixins;
 mod trait_bindings;
 
-/// Adds a Java annotation to a Rust struct. Retention defaults to `runtime`.
+/// Declares a Java mixin class.
+///
+/// Put `#[jvm::mixin("package.Name")]` on a struct listing its fields, then
+/// `#[jvm::mixin]` on the impl holding its methods.
+#[proc_macro_attribute]
+pub fn mixin(args: TokenStream, item: TokenStream) -> TokenStream {
+    mixins::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares a Java interface mixin, such as an `@Accessor`/`@Invoker` holder.
+#[proc_macro_attribute]
+pub fn mixin_interface(args: TokenStream, item: TokenStream) -> TokenStream {
+    mixins::expand_interface(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Reads the `#[jvm::annotation]`s on a struct's fields or a method's
+/// parameters when the item itself has none.
+#[proc_macro_attribute]
+pub fn annotations(args: TokenStream, item: TokenStream) -> TokenStream {
+    let args = TokenStream2::from(args);
+    let result = if args.is_empty() {
+        annotations::attach(None, item.into())
+    } else {
+        Err(syn::Error::new_spanned(
+            args,
+            "#[jvm::annotations] takes no arguments",
+        ))
+    };
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Adds a Java annotation to a Rust struct or method. Retention defaults to `runtime`.
 /// Use `class` or `source` to match the Java annotation's retention policy.
 #[proc_macro_attribute]
 pub fn annotation(args: TokenStream, item: TokenStream) -> TokenStream {

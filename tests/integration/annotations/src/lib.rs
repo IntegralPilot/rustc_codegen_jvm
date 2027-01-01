@@ -43,3 +43,22 @@ pub fn generic() -> annotation_api::Generic<i32> {
 pub fn generic_long() -> annotation_api::Generic<i64> {
     annotation_api::Generic { value: 9 }
 }
+
+#[jvm::annotations]
+pub struct Members {
+    #[jvm::annotation("Main.Member", value = "field")]
+    pub named: i32,
+    pub plain: i32,
+}
+
+impl Members {
+    #[jvm::annotation("Main.Member", value = "method")]
+    pub fn add(&self, #[jvm::annotation("Main.Member", value = "parameter")] value: i32) -> i32 {
+        self.named + value
+    }
+
+    #[jvm::annotation("Main.Member", value = "static")]
+    pub fn create(named: i32) -> Members {
+        Members { named, plain: 0 }
+    }
+}

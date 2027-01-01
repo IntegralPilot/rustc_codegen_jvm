@@ -23,6 +23,8 @@ mod interfaces;
 pub(super) use interfaces::create_data_type_classfile_for_interface;
 
 mod forward;
+mod mixins;
+pub(super) use mixins::create_mixin_classfiles;
 
 use super::{
     DebugInfoOptions,

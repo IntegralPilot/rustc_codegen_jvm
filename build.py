@@ -35,6 +35,9 @@ class Config:
     # Source File Lists (used for dependency tracking)
     # Using glob patterns for automatic discovery
     RUNTIME_SOURCES = sorted(RUNTIME_DIR.glob("src/**/*.java"))
+    RUNTIME_RESOURCES = sorted(
+        path for path in RUNTIME_DIR.glob("resources/**/*") if path.is_file()
+    )
     COMPILER_CORE_SOURCES = [ROOT_DIR / "compiler-core/Cargo.toml"] + list(
         ROOT_DIR.glob("compiler-core/src/**/*.rs")
     )
@@ -44,7 +47,7 @@ class Config:
     LINKER_RUST_SOURCES = [
         JAVA_LINKER_DIR / "Cargo.toml",
         JAVA_LINKER_DIR / "Cargo.lock",
-    ] + list(JAVA_LINKER_DIR.glob("src/**/*.rs")) + COMPILER_CORE_SOURCES
+    ] + list(JAVA_LINKER_DIR.glob("src/**/*.rs")) + list(JAVA_LINKER_DIR.glob("src/**/*.java")) + COMPILER_CORE_SOURCES
     CARGO_JVM_RUST_SOURCES = [
         CARGO_JVM_DIR / "Cargo.toml",
         CARGO_JVM_DIR / "Cargo.lock",
@@ -176,7 +179,7 @@ def install_rust_components():
 
 def build_runtime():
     """Builds the Java runtime support JAR."""
-    if (not is_stale(Config.RUNTIME_JAR, Config.RUNTIME_SOURCES)
+    if (not is_stale(Config.RUNTIME_JAR, Config.RUNTIME_SOURCES + Config.RUNTIME_RESOURCES)
             and not contains_non_runtime_classes(Config.RUNTIME_JAR)):
         print(f"{Colors.GREEN}✅ Java runtime is up to date.{Colors.RESET}")
         return
@@ -207,6 +210,9 @@ def build_runtime():
         str(Config.RUNTIME_JAR),
         "-C",
         str(Config.RUNTIME_CLASSES_DIR),
+        ".",
+        "-C",
+        str(Config.RUNTIME_DIR / "resources"),
         ".",
     ])
 

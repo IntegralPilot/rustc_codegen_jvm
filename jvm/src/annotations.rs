@@ -240,16 +240,61 @@ fn number(expr: &Expr, negative: bool) -> syn::Result<Value> {
     .ok_or_else(invalid)
 }
 
-pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+/// The backend's description of one `#[jvm::annotation(...)]`.
+pub(super) fn parse(args: TokenStream2) -> syn::Result<Value> {
     let args: AnnotationArgs = syn::parse2(args)?;
-    let mut item: syn::ItemStruct = syn::parse2(item).map_err(|error| {
-        syn::Error::new(error.span(), "#[jvm::annotation] requires a Rust struct")
+    Ok(json!({"retention": args.retention, "annotation": args.annotation}))
+}
+
+fn tool_attribute(annotation: &Value, span: Span) -> Attribute {
+    let payload = LitStr::new(&annotation.to_string(), span);
+    syn::parse_quote!(#[jvm_codegen::annotation = #payload])
+}
+
+/// Turns `#[jvm::annotation]` where Rust allows no macro, on fields and
+/// parameters, into the attribute the backend reads.
+fn rewrite(attributes: &mut Vec<Attribute>) -> syn::Result<()> {
+    for attribute in attributes {
+        if super::mixins::is_jvm_attribute(attribute, "annotation") {
+            let annotation = parse(attribute.meta.require_list()?.tokens.clone())?;
+            *attribute = tool_attribute(&annotation, attribute.span());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let annotation = parse(args)?;
+    attach(Some(annotation), item)
+}
+
+pub(super) fn attach(annotation: Option<Value>, item: TokenStream2) -> syn::Result<TokenStream2> {
+    if let Ok(mut item) = syn::parse2::<syn::ItemStruct>(item.clone()) {
+        for field in &mut item.fields {
+            rewrite(&mut field.attrs)?;
+        }
+        if let Some(annotation) = annotation {
+            item.attrs.push(tool_attribute(&annotation, item.span()));
+        }
+        return Ok(quote!(#item));
+    }
+    let mut function: syn::ImplItemFn = syn::parse2(item).map_err(|error| {
+        syn::Error::new(
+            error.span(),
+            "#[jvm::annotation] requires a Rust struct or method",
+        )
     })?;
-    let payload = json!({"retention": args.retention, "annotation": args.annotation}).to_string();
-    let payload = LitStr::new(&payload, item.span());
-    item.attrs
-        .push(syn::parse_quote!(#[jvm_codegen::annotation = #payload]));
-    Ok(quote!(#item))
+    for input in &mut function.sig.inputs {
+        if let FnArg::Typed(typed) = input {
+            rewrite(&mut typed.attrs)?;
+        }
+    }
+    if let Some(annotation) = annotation {
+        function
+            .attrs
+            .push(tool_attribute(&annotation, function.sig.span()));
+    }
+    Ok(quote!(#function))
 }
 
 #[cfg(test)]

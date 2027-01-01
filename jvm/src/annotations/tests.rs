@@ -36,9 +36,6 @@ fn rejects_invalid_values_and_targets() {
                 A,
             }
         ),
-        quote!(
-            fn example() {}
-        ),
         quote!(impl Example {}),
     ] {
         assert!(expand(quote!("p.Tag"), item).is_err());

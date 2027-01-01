@@ -151,6 +151,7 @@ pub(super) fn is_lowerable_java_public_function(tcx: TyCtxt<'_>, def_id: DefId) 
     }
 
     def_id.is_local()
+        && !crate::mixins::is_specification(tcx, def_id)
         && !tcx.generics_of(def_id).requires_monomorphization(tcx)
         && tcx.is_mir_available(def_id)
 }
@@ -186,6 +187,7 @@ pub(super) fn materialize_java_public_data_type<'tcx>(
     oomir_module: &mut lower1::context::Module<'tcx>,
 ) {
     match tcx.def_kind(def_id) {
+        DefKind::Struct if crate::mixins::is_declaration(tcx, def_id) => {}
         DefKind::Struct | DefKind::Enum | DefKind::Union => {
             if !tcx.generics_of(def_id).own_params.is_empty() {
                 return;
@@ -242,6 +244,12 @@ pub(super) fn lower_public_library_exports<'tcx>(
             function_roots.push(Instance::new_raw(coroutine_def, args));
         }
     }
+    // Mixins call their bodies from bytecode which rustc never sees.
+    function_roots.extend(
+        crate::mixins::handler_bodies(tcx)
+            .into_iter()
+            .map(|def_id| Instance::mono(tcx, def_id)),
+    );
     // Rustc's collector owns ordinary Rust reachability. Java exports are
     // additional roots. Async state-machine bodies are also roots because a
     // JVM caller polls them through RustFuture rather than an ordinary MIR call.

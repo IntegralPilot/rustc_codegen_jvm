@@ -1,4 +1,5 @@
 import annotations.Annotated;
+import annotations.Members;
 import annotations.Repeated;
 import annotations.annotations;
 import java.lang.annotation.*;
@@ -33,7 +34,24 @@ public class Main {
         int omitted() default 17;
     }
 
+    @Retention(RetentionPolicy.RUNTIME)
+    public @interface Member { String value(); }
+
+    static void member(Member annotation, String value) {
+        if (annotation == null || !annotation.value().equals(value))
+            throw new AssertionError("member annotation " + value + ": " + annotation);
+    }
+
     public static void main(String[] args) throws Exception {
+        Class<?> members = Members.class;
+        member(members.getField("named").getAnnotation(Member.class), "field");
+        if (members.getField("plain").getAnnotations().length != 0)
+            throw new AssertionError("unannotated field");
+        var add = members.getMethod("add", int.class);
+        member(add.getAnnotation(Member.class), "method");
+        member((Member) add.getParameterAnnotations()[0][0], "parameter");
+        member(members.getMethod("create", int.class).getAnnotation(Member.class), "static");
+        if (Members.create(2).add(3) != 5) throw new AssertionError("annotated methods run");
         AllValues a = Annotated.class.getAnnotation(AllValues.class);
         if (a == null || !a.flag() || a.small() != Byte.MIN_VALUE || a.medium() != Short.MIN_VALUE
                 || a.count() != Integer.MIN_VALUE || a.big() != Long.MIN_VALUE

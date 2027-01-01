@@ -1,7 +1,6 @@
 package org.rustlang.runtime;
 
 import java.lang.invoke.CallSite;
-import java.lang.invoke.LambdaMetafactory;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
@@ -300,29 +299,29 @@ public final class Pointer {
             new ConcurrentHashMap<>();
     private static final Map<ClassLoader, ConcurrentHashMap<String, Class<?>>> RESOLVED_CLASSES =
             new IdentityHashMap<>();
-    private static final ClassValue<ConcurrentHashMap<String, Field>> INSTANCE_FIELDS =
-            new ClassValue<ConcurrentHashMap<String, Field>>() {
+    private static final ClassCache<ConcurrentHashMap<String, Field>> INSTANCE_FIELDS =
+            new ClassCache<ConcurrentHashMap<String, Field>>() {
                 @Override
                 protected ConcurrentHashMap<String, Field> computeValue(Class<?> type) {
                     return new ConcurrentHashMap<>();
                 }
             };
-    private static final ClassValue<ConcurrentHashMap<String, FieldAccess>> FIELD_ACCESSORS =
-            new ClassValue<ConcurrentHashMap<String, FieldAccess>>() {
+    private static final ClassCache<ConcurrentHashMap<String, FieldAccess>> FIELD_ACCESSORS =
+            new ClassCache<ConcurrentHashMap<String, FieldAccess>>() {
                 @Override
                 protected ConcurrentHashMap<String, FieldAccess> computeValue(Class<?> type) {
                     return new ConcurrentHashMap<>();
                 }
             };
-    private static final ClassValue<SliceAccess> SLICE_ACCESSES =
-            new ClassValue<SliceAccess>() {
+    private static final ClassCache<SliceAccess> SLICE_ACCESSES =
+            new ClassCache<SliceAccess>() {
                 @Override
                 protected SliceAccess computeValue(Class<?> type) {
                     return new SliceAccess(type);
                 }
             };
-    private static final ClassValue<Field[]> PUBLIC_INSTANCE_FIELDS =
-            new ClassValue<Field[]>() {
+    private static final ClassCache<Field[]> PUBLIC_INSTANCE_FIELDS =
+            new ClassCache<Field[]>() {
                 @Override
                 protected Field[] computeValue(Class<?> type) {
                     Field[] all = type.getFields();
@@ -345,8 +344,8 @@ public final class Pointer {
                     return fields;
                 }
             };
-    private static final ClassValue<Map<Integer, ConstructorPlan>> PUBLIC_CONSTRUCTORS_BY_ARITY =
-            new ClassValue<Map<Integer, ConstructorPlan>>() {
+    private static final ClassCache<Map<Integer, ConstructorPlan>> PUBLIC_CONSTRUCTORS_BY_ARITY =
+            new ClassCache<Map<Integer, ConstructorPlan>>() {
                 @Override
                 protected Map<Integer, ConstructorPlan> computeValue(Class<?> type) {
                     Map<Integer, ConstructorPlan> constructors = new HashMap<>();
@@ -364,8 +363,8 @@ public final class Pointer {
                     return constructors;
                 }
             };
-    private static final ClassValue<Constructor<?>> SLICE_VIEW_CONSTRUCTORS =
-            new ClassValue<Constructor<?>>() {
+    private static final ClassCache<Constructor<?>> SLICE_VIEW_CONSTRUCTORS =
+            new ClassCache<Constructor<?>>() {
                 @Override
                 protected Constructor<?> computeValue(Class<?> type) {
                     try {
@@ -379,8 +378,8 @@ public final class Pointer {
                     }
                 }
             };
-    private static final ClassValue<Constructor<?>> LONG_SLICE_VIEW_CONSTRUCTORS =
-            new ClassValue<Constructor<?>>() {
+    private static final ClassCache<Constructor<?>> LONG_SLICE_VIEW_CONSTRUCTORS =
+            new ClassCache<Constructor<?>>() {
                 @Override
                 protected Constructor<?> computeValue(Class<?> type) {
                     try {
@@ -394,8 +393,8 @@ public final class Pointer {
                     }
                 }
             };
-    private static final ClassValue<Boolean> RUST_FUNCTION_POINTER_TYPES =
-            new ClassValue<Boolean>() {
+    private static final ClassCache<Boolean> RUST_FUNCTION_POINTER_TYPES =
+            new ClassCache<Boolean>() {
                 @Override
                 protected Boolean computeValue(Class<?> type) {
                     for (Class<?> implementedInterface : type.getInterfaces()) {
@@ -405,29 +404,6 @@ public final class Pointer {
                         }
                     }
                     return Boolean.FALSE;
-                }
-            };
-    private static final ClassValue<ManagedCopyPlan> MANAGED_COPY_PLANS =
-            new ClassValue<ManagedCopyPlan>() {
-                @Override
-                protected ManagedCopyPlan computeValue(Class<?> type) {
-                    Field[] fields = PUBLIC_INSTANCE_FIELDS.get(type);
-                    ManagedFieldPlan[] fieldPlans = new ManagedFieldPlan[fields.length];
-                    for (int index = 0; index < fields.length; index++) {
-                        try {
-                            fieldPlans[index] = new ManagedFieldPlan(fields[index]);
-                        } catch (IllegalAccessException error) {
-                            throw new IllegalStateException(
-                                    "could not access generated Rust value field", error);
-                        }
-                    }
-                    ConstructorPlan constructor = constructorWithArity(type, fields.length);
-                    Class<?>[] parameterTypes = constructor.parameterTypes;
-                    Object[] defaults = new Object[parameterTypes.length];
-                    for (int index = 0; index < parameterTypes.length; index++) {
-                        defaults[index] = defaultValue(parameterTypes[index]);
-                    }
-                    return new ManagedCopyPlan(fieldPlans, constructor, defaults);
                 }
             };
     private static final Map<Object, Long> MANAGED_OBJECT_ADDRESSES = new WeakIdentityMap<>();
@@ -1563,39 +1539,7 @@ public final class Pointer {
         }
     }
 
-    private static final class ManagedCopyPlan {
-        private final ManagedFieldPlan[] fields;
-        private final ConstructorPlan constructor;
-        private final Object[] defaults;
 
-        private ManagedCopyPlan(
-                ManagedFieldPlan[] fields, ConstructorPlan constructor, Object[] defaults) {
-            this.fields = fields;
-            this.constructor = constructor;
-            this.defaults = defaults;
-        }
-    }
-
-    private static final class ManagedFieldPlan {
-        private final MethodHandle getter;
-        private final MethodHandle setter;
-
-        private ManagedFieldPlan(Field field) throws IllegalAccessException {
-            MethodHandles.Lookup lookup = MethodHandles.lookup();
-            getter = lookup.unreflectGetter(field).asType(MethodType.methodType(
-                    Object.class, Object.class));
-            setter = lookup.unreflectSetter(field).asType(MethodType.methodType(
-                    void.class, Object.class, Object.class));
-        }
-
-        private Object get(Object owner) throws Throwable {
-            return (Object) getter.invokeExact(owner);
-        }
-
-        private void set(Object owner, Object value) throws Throwable {
-            setter.invokeExact(owner, value);
-        }
-    }
 
     private static final class ConstructorPlan {
         private final Constructor<?> reflection;
@@ -1873,7 +1817,10 @@ public final class Pointer {
             MethodHandle implementation,
             MethodType instantiatedType)
             throws Throwable {
-        CallSite site = LambdaMetafactory.metafactory(
+        if (!Platform.LAMBDA_METAFACTORY) {
+            return handleAdapter(interfaceType, implementation);
+        }
+        CallSite site = JvmLambdas.metafactory(
                 lookup,
                 methodName,
                 MethodType.methodType(interfaceType),
@@ -1881,6 +1828,33 @@ public final class Pointer {
                 implementation,
                 instantiatedType);
         return site.getTarget().invoke();
+    }
+
+    /** The codec interfaces over a method handle, without generating classes. */
+    private static Object handleAdapter(Class<?> interfaceType, MethodHandle implementation) {
+        MethodHandle handle = implementation.asType(implementation.type().generic());
+        if (interfaceType == CodecEncoder.class) {
+            return (CodecEncoder) value -> (byte[]) invokeHandle(handle, value);
+        }
+        if (interfaceType == CodecDecoder.class) {
+            return (CodecDecoder) bytes -> invokeHandle(handle, bytes);
+        }
+        if (interfaceType == CodecRangeDecoder.class) {
+            return (CodecRangeDecoder) (bytes, offset) -> invokeHandle(handle, bytes, offset);
+        }
+        if (interfaceType == CodecBinder.class) {
+            return (CodecBinder) (pointer, value) -> invokeHandle(handle, pointer, value);
+        }
+        throw new IllegalArgumentException("no adapter for " + interfaceType.getName());
+    }
+
+    private static Object invokeHandle(MethodHandle handle, Object... arguments) {
+        try {
+            return handle.invokeWithArguments(arguments);
+        } catch (Throwable failure) {
+            rethrowUnchecked(failure);
+            return null;
+        }
     }
 
     private static final class RepeatedArrayState {
@@ -2210,16 +2184,9 @@ public final class Pointer {
             }
             return copy;
         }
-        try {
-            ManagedCopyPlan plan = MANAGED_COPY_PLANS.get(valueClass);
-            Object copy = plan.constructor.newInstance(plan.defaults);
-            for (ManagedFieldPlan field : plan.fields) {
-                field.set(copy, copyManagedValue(field.get(value)));
-            }
-            return copy;
-        } catch (Throwable error) {
-            throw new IllegalStateException("could not copy managed Rust value", error);
-        }
+        // Every Rust value class implements RustCopy, so this is an object
+        // that Java owns. Rust holds it by reference.
+        return value;
     }
 
     /**
@@ -5513,7 +5480,7 @@ public final class Pointer {
     // A union (possibly inside transparent wrappers) has no independently
     // mutable Java fields for the Rust value. Its decoded carrier can remain
     // authoritative, which is also necessary for atomics inside MaybeUninit.
-    private static final ClassValue<Boolean> BYTE_STORAGE_CARRIERS = new ClassValue<Boolean>() {
+    private static final ClassCache<Boolean> BYTE_STORAGE_CARRIERS = new ClassCache<Boolean>() {
         protected Boolean computeValue(Class<?> type) {
             Set<Class<?>> visited = new HashSet<>();
             while (visited.add(type)) {
@@ -6445,6 +6412,19 @@ public final class Pointer {
         }
     }
 
+    /** An ordinary pointer standing for an opaque Java object, such as the one
+     * {@code ptr.cast::<u8>()} makes from a pointer to a Java class. */
+    public static Pointer fromForeignObject(Object value, long viewSize) {
+        return value == null
+                ? nullPointer(viewSize)
+                : fromAddress(managedObjectAddress(value), viewSize, null);
+    }
+
+    /** The Java object behind {@link #fromForeignObject}, or null. */
+    public static Object toForeignObject(Pointer pointer) {
+        return managedObjectFromAddress(address(pointer));
+    }
+
     public static Object managedObjectFromAddress(long address) {
         if (address == 0) {
             return null;
@@ -6789,8 +6769,14 @@ public final class Pointer {
                 return attachTraitObjectCarrier(
                         dataPointer, reference, Long.BYTES, Long.BYTES);
             }
-            throw new IllegalArgumentException(
-                    "Rust trait-object reference has no dynamic metadata carrier");
+            // A Java implementation of the interface, handed back by a Java
+            // API. It is its own dynamic carrier, like a function pointer.
+            if (reference == null) {
+                return nullPointer();
+            }
+            Pointer dataPointer = cell(reference, Long.BYTES, null).retype(0);
+            return attachTraitObjectCarrier(
+                    dataPointer, reference, Long.BYTES, Long.BYTES);
         }
 
         TraitObjectCarrier carrier = (TraitObjectCarrier) reference;
@@ -10347,9 +10333,37 @@ public final class Pointer {
                 && (allocationCodecClassName == null
                         ? viewCodecClassName == null
                         : allocationCodecClassName.equals(viewCodecClassName))) {
-            return ((Cell) allocation).value;
+            Object value = ((Cell) allocation).value;
+            if (value != null || viewSize != 0) {
+                return value;
+            }
         }
-        return getObjectAsSlow(targetClassName);
+        Object value = getObjectAsSlow(targetClassName);
+        return value == null && viewSize == 0 ? zeroSizedValue(targetClassName) : value;
+    }
+
+    /** A fieldless Rust struct occupies no memory, so writing it stores nothing.
+     * All its values are equal: reading one back makes a fresh instance, which
+     * Java APIs can hold where they would otherwise receive {@code null}. */
+    private static Object zeroSizedValue(String className) {
+        if (className == null || className.isEmpty()) {
+            return null;
+        }
+        try {
+            Class<?> type = resolvedRuntimeClass(className);
+            if (!RustCopy.class.isAssignableFrom(type)) {
+                return null;
+            }
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    return null;
+                }
+            }
+            return type.getConstructor().newInstance();
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException(
+                    "could not recreate zero-sized Rust value " + className, error);
+        }
     }
 
     private Object getObjectAsSlow(String targetClassName) {

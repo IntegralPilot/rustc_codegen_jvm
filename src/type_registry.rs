@@ -233,6 +233,7 @@ impl CanonicalDataTypeRegistry {
                     relative_static_methods: Arc::new(HashSet::default()),
                     external_interfaces: external_interfaces.clone(),
                     statics: HashMap::default(),
+                    mixins: Vec::new(),
                 }
             })
             .collect();

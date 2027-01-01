@@ -157,14 +157,17 @@ pub(super) fn emit<'tcx>(
             let Some(oomir::Type::Interface(interface_name)) = interface_receiver.get_type() else {
                 unreachable!("validated transparent trait receiver")
             };
-            instructions.push(oomir::Instruction::InvokeInterface {
-                class_name: interface_name,
-                method_name: interface_method_name,
-                method_ty: method_signature,
-                args: method_args,
-                dest: effective_dest,
-                operand: interface_receiver,
-            });
+            crate::foreign_interfaces::invoke(
+                tcx,
+                item.def_id,
+                instructions,
+                interface_name,
+                interface_method_name,
+                method_signature,
+                method_args,
+                effective_dest,
+                interface_receiver,
+            );
         } else if matches!(func_instance.def, InstanceKind::Virtual(..))
             && let rustc_middle::ty::TyKind::Dynamic(predicates, ..) = receiver_mir_ty.kind()
         {
@@ -173,14 +176,17 @@ pub(super) fn emit<'tcx>(
                 Some(oomir::Type::Interface(interface_name)) => interface_name,
                 _ => data_types.class_name(tcx, principal.def_id),
             };
-            instructions.push(oomir::Instruction::InvokeInterface {
-                class_name: interface_name,
-                method_name: interface_method_name,
-                method_ty: method_signature,
-                args: method_args,
-                dest: effective_dest,
-                operand: receiver_operand,
-            });
+            crate::foreign_interfaces::invoke(
+                tcx,
+                item.def_id,
+                instructions,
+                interface_name,
+                interface_method_name,
+                method_signature,
+                method_args,
+                effective_dest,
+                receiver_operand,
+            );
         } else {
             // Check if this method is declared in a trait (interface)
             let trait_container = item.trait_container(tcx);

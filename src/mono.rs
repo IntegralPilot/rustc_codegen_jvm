@@ -142,6 +142,7 @@ pub(super) fn place_or_insert_mono_function<'tcx>(
                         signature.replace_class_in_signature(&trait_name, &class_name);
                         trait_name
                     });
+                    crate::foreign_interfaces::erase(tcx, instance.def_id(), &mut signature);
 
                     let receiver = assoc_item
                         .is_method()

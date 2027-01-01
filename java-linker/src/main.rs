@@ -9,7 +9,9 @@ use rayon::prelude::*;
 use ristretto_classfile::attributes::{
     Attribute, BootstrapMethod, Instruction, StackFrame, VerificationType,
 };
-use ristretto_classfile::{ClassAccessFlags, ClassFile, Constant, ConstantPool, JavaString};
+use ristretto_classfile::{
+    ClassAccessFlags, ClassFile, Constant, ConstantPool, JavaString, MethodAccessFlags,
+};
 use rustc_hash::FxHasher;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -28,6 +30,9 @@ mod metrics;
 use metrics::*;
 mod args;
 use args::*;
+mod classpath;
+#[cfg(test)]
+mod classpath_tests;
 mod jar;
 #[cfg(test)]
 use jar::*;
@@ -36,6 +41,9 @@ mod namespaces;
 #[cfg(test)]
 mod namespaces_tests;
 mod pipeline;
+mod shrink;
+#[cfg(test)]
+mod shrink_tests;
 mod split;
 #[cfg(test)]
 mod split_tests;
@@ -131,6 +139,22 @@ fn main() -> Result<(), i32> {
         &input_jar_files,
         &output_file_path,
     )
+    .and_then(|()| {
+        if env::var_os(shrink::VARIABLE).is_some_and(|value| !value.is_empty() && value != "0") {
+            shrink::shrink(Path::new(&output_file_path))
+        } else {
+            Ok(())
+        }
+    })
+    .and_then(|()| match env::var_os(classpath::VARIABLE) {
+        Some(path) if !path.is_empty() => {
+            // A jar that failed the check must not look like a finished build.
+            classpath::check(Path::new(&output_file_path), &path).inspect_err(|_| {
+                let _ = fs::remove_file(&output_file_path);
+            })
+        }
+        _ => Ok(()),
+    })
     .map_err(|error| {
         eprintln!("Error linking JVM classes: {error}");
         1

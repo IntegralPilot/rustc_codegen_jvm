@@ -803,23 +803,38 @@ pub(super) fn emit<'tcx>(
         let TyKind::RawPtr(pointee, _) = fn_output.kind() else {
             unreachable!()
         };
-        let pointee_size =
-            crate::lower1::types::layout_size_bytes(tcx, *pointee).unwrap_or_else(|error| {
-                panic!("could not determine null pointer target size: {error}")
+        // A pointer to an opaque Java type is the object reference itself.
+        if matches!(pointee.kind(), TyKind::Foreign(_))
+            && method_signature.ret.is_jvm_reference_type()
+        {
+            if let Some(dest) = effective_dest.clone() {
+                instructions.push(oomir::Instruction::Move {
+                    dest,
+                    src: oomir::Operand::Constant(oomir::Constant::Null(
+                        method_signature.ret.as_ref().clone(),
+                    )),
+                });
+            }
+        } else {
+            let pointee_size = crate::lower1::types::layout_size_bytes(tcx, *pointee)
+                .unwrap_or_else(|error| {
+                    panic!("could not determine null pointer target size: {error}")
+                });
+            instructions.push(oomir::Instruction::InvokeStatic {
+                dest: effective_dest.clone(),
+                class_name: oomir::POINTER_CLASS.to_string(),
+                method_name: "nullPointer".to_string(),
+                method_ty: oomir::Signature {
+                    params: vec![("view_size".to_string(), oomir::Type::U64)],
+                    ret: method_signature.ret.clone(),
+                    is_static: true,
+                },
+                args: vec![oomir::Operand::Constant(oomir::Constant::U64(
+                    u64::try_from(pointee_size)
+                        .expect("Rust null pointer target layout exceeds u64"),
+                ))],
             });
-        instructions.push(oomir::Instruction::InvokeStatic {
-            dest: effective_dest.clone(),
-            class_name: oomir::POINTER_CLASS.to_string(),
-            method_name: "nullPointer".to_string(),
-            method_ty: oomir::Signature {
-                params: vec![("view_size".to_string(), oomir::Type::U64)],
-                ret: method_signature.ret.clone(),
-                is_static: true,
-            },
-            args: vec![oomir::Operand::Constant(oomir::Constant::U64(
-                u64::try_from(pointee_size).expect("Rust null pointer target layout exceeds u64"),
-            ))],
-        });
+        }
     } else if (has_diagnostic_item("ptr_without_provenance")
         || has_diagnostic_item("ptr_without_provenance_mut")
         || matches!(

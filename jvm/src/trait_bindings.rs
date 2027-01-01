@@ -68,6 +68,47 @@ pub(super) fn expand(args: &Args, mut item: syn::ItemTrait) -> syn::Result<syn::
         let mut name = rename.apply(&raw_ident_name(&sig.ident));
         let mut binding_seen = false;
         let mut attrs = Vec::new();
+        // Java calls these, so nothing can convert the carrier on the way.
+        let signature_types = sig
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                FnArg::Typed(typed) => Some(typed.ty.as_ref()),
+                FnArg::Receiver(_) => None,
+            })
+            .chain(match &sig.output {
+                ReturnType::Type(_, ty) => Some(ty.as_ref()),
+                ReturnType::Default => None,
+            });
+        for ty in signature_types {
+            if trait_object(ty).is_some() {
+                return Err(syn::Error::new_spanned(
+                    ty,
+                    "Java would not see the interface here: `Box<dyn _>` is a wrapper class \
+                     and `*mut dyn _` a Pointer; use `&'static mut dyn _` (with `Box::leak`)",
+                ));
+            }
+        }
+        // One entry per parameter, then one for the return value.
+        let mut erasures = Vec::new();
+        for input in method.sig.inputs.iter_mut().skip(1) {
+            if let FnArg::Typed(typed) = input {
+                erasures.push(erasure(&typed.attrs)?);
+                typed
+                    .attrs
+                    .retain(|attr| !mixins::is_jvm_attribute(attr, "erased"));
+            }
+        }
+        erasures.push(erasure(&method.attrs)?);
+        method
+            .attrs
+            .retain(|attr| !mixins::is_jvm_attribute(attr, "erased"));
+        if erasures.iter().any(Option::is_some) {
+            let erasures = serde_json::to_string(&erasures).expect("strings serialize");
+            method
+                .attrs
+                .push(syn::parse_quote!(#[jvm_codegen::erased = #erasures]));
+        }
         for attr in std::mem::take(&mut method.attrs) {
             if let Some(kind) = BindingKind::from_attribute(&attr) {
                 if binding_seen || kind? != BindingKind::Method {
@@ -94,13 +135,13 @@ pub(super) fn expand(args: &Args, mut item: syn::ItemTrait) -> syn::Result<syn::
         }
         if name.contains(['.', ';', '[', '/', '<', '>']) {
             return Err(syn::Error::new_spanned(
-                &sig.ident,
+                &method.sig.ident,
                 "invalid JVM interface method name",
             ));
         }
         if !names.insert(name.clone()) {
             return Err(syn::Error::new_spanned(
-                &sig.ident,
+                &method.sig.ident,
                 "overloaded foreign interface methods are not supported",
             ));
         }
@@ -215,6 +256,16 @@ mod tests {
                 trait Invalid {
                     #[jvm::method("<init>")]
                     fn call(&self);
+                }
+            ),
+            quote!(
+                trait Invalid {
+                    fn call(&mut self) -> Box<dyn Runnable>;
+                }
+            ),
+            quote!(
+                trait Invalid {
+                    fn call(&mut self, value: *mut dyn Runnable);
                 }
             ),
         ] {

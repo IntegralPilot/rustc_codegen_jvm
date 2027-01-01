@@ -15,6 +15,7 @@ fn large_enum_equality_verifies_and_executes() {
         relative_static_methods: Default::default(),
         external_interfaces: HashSet::default(),
         statics: HashMap::default(),
+        mixins: Vec::new(),
     };
     module.data_types.insert(
         name.into(),

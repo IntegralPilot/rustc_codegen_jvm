@@ -4,7 +4,7 @@ use super::*;
 /// Creates a ClassFile (as bytes) for a given OOMIR DataType that's a class
 pub(in crate::lower2) fn create_data_type_classfile_for_class(
     class_name_jvm: &str,
-    annotations: &[crate::annotations::ClassAnnotation],
+    annotations: Option<&crate::annotations::Declarations>,
     fields: &[(String, Type)],
     is_abstract: bool,
     methods: HashMap<String, DataTypeMethod>,
@@ -74,7 +74,14 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
             name_index,
             descriptor_index,
             field_type: oomir_type_to_ristretto_field_type(field_ty), // Use helper
-            attributes: Vec::new(),
+            attributes: crate::annotations::attributes(
+                annotations
+                    .and_then(|declared| {
+                        declared.fields.iter().find(|(name, _)| name == field_name)
+                    })
+                    .map_or(&[], |(_, list)| list),
+                &mut cp,
+            )?,
         };
         jvm_fields.push(field);
         if matches!(field_ty, Type::Pointer(_)) {
@@ -125,7 +132,10 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
             &fields,
         )?);
     }
-    let mut class_attributes = crate::annotations::attributes(annotations, &mut cp)?;
+    let mut class_attributes = crate::annotations::attributes(
+        annotations.map_or(&[], |declared| &declared.class),
+        &mut cp,
+    )?;
     let mut bootstrap_methods: Vec<BootstrapMethod> = Vec::new();
     let mut next_factory = 0;
 
@@ -393,6 +403,31 @@ pub(in crate::lower2) fn create_data_type_classfile_for_class(
             name_index: cp.add_utf8("BootstrapMethods")?,
             methods: bootstrap_methods,
         });
+    }
+
+    for declared in annotations.map_or(&[][..], |declared| &declared.methods) {
+        // The first method of a name is the one written in Rust; receiver
+        // bridges generated for it follow.
+        let name_index = cp.add_utf8(&declared.name)?;
+        let mut attributes = crate::annotations::attributes(&declared.method, &mut cp)?;
+        attributes.extend(crate::annotations::parameter_attributes(
+            &declared.parameters,
+            &mut cp,
+        )?);
+        let Some(method) = jvm_methods
+            .iter_mut()
+            .find(|method| method.name_index == name_index)
+        else {
+            return Err(jvm::Error::VerificationError {
+                context: format!("Class {class_name_jvm}"),
+                message: format!(
+                    "annotated method `{}` has no JVM method; annotate only public \
+                     non-generic methods",
+                    declared.name
+                ),
+            });
+        };
+        method.attributes.extend(attributes);
     }
 
     let class_file = ClassFile {

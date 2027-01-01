@@ -262,9 +262,10 @@ fn lower_codegen_unit_items<'tcx>(
     }
 }
 
-mod foreign_interfaces;
 mod annotations;
+mod foreign_interfaces;
 mod java_exports;
+mod mixins;
 use java_exports::*;
 
 fn empty_oomir_module<'tcx>(
@@ -286,6 +287,7 @@ fn empty_oomir_module<'tcx>(
         relative_static_methods: Arc::new(HashSet::default()),
         external_interfaces: HashSet::default(),
         statics: HashMap::default(),
+        mixins: Vec::new(),
     }
 }
 
@@ -403,6 +405,8 @@ impl CodegenBackend for MyBackend {
                     empty_oomir_module(tcx, &crate_module_class, Arc::clone(&shared_lowering));
                 foreign_interfaces::lower_implementations(tcx, &mut export_module);
                 lower_public_library_exports(tcx, &mut export_module, &lowered_instances);
+                annotations::check_targets(tcx);
+                mixins::collect(tcx, &mut export_module);
                 emit_allocator_shims(tcx, &mut export_module);
                 let mut export_module = prepare_oomir_shard(export_module);
                 canonical_data_types.collect(&mut export_module);

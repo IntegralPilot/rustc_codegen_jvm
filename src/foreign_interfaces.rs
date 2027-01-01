@@ -6,7 +6,7 @@ use rustc_middle::ty::{
 };
 use rustc_span::def_id::DefId;
 
-fn attribute(tcx: TyCtxt<'_>, def_id: DefId, name: &str) -> Option<String> {
+pub(crate) fn attribute(tcx: TyCtxt<'_>, def_id: DefId, name: &str) -> Option<String> {
     #[allow(deprecated)]
     tcx.get_all_attrs(def_id).iter().find_map(|attr| {
         let path = attr.path();
@@ -30,6 +30,73 @@ pub(crate) fn method_name(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
     let trait_id = tcx.associated_item(decl).trait_container(tcx)?;
     interface_name(tcx, trait_id)?;
     Some(attribute(tcx, decl, "method").unwrap_or_else(|| tcx.item_name(decl).to_string()))
+}
+
+/// Applies `#[jvm::erased]` to the signature Java sees. `signature` has the
+/// receiver first. Arguments are cast back to their Rust types on the way in.
+pub(crate) fn erase(tcx: TyCtxt<'_>, def_id: DefId, signature: &mut oomir::Signature) -> bool {
+    let Some(item) = tcx.opt_associated_item(def_id) else {
+        return false;
+    };
+    let declaration = item.trait_item_def_id().unwrap_or(def_id);
+    let Some(erasures) = attribute(tcx, declaration, "erased") else {
+        return false;
+    };
+    let mut erasures: Vec<Option<String>> =
+        serde_json::from_str(&erasures).unwrap_or_else(|error| {
+            tcx.dcx()
+                .span_fatal(tcx.def_span(def_id), error.to_string())
+        });
+    if let Some(Some(class)) = erasures.pop() {
+        *signature.ret = oomir::Type::Class(class);
+    }
+    for ((_, ty), erasure) in signature.params.iter_mut().skip(1).zip(erasures) {
+        if let Some(class) = erasure {
+            *ty = oomir::Type::Class(class);
+        }
+    }
+    true
+}
+
+/// An interface call through the erased descriptor, casting the result back.
+pub(crate) fn invoke<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    instructions: &mut Vec<oomir::Instruction>,
+    class_name: String,
+    method_name: String,
+    mut method_ty: oomir::Signature,
+    args: Vec<oomir::Operand>,
+    dest: Option<String>,
+    operand: oomir::Operand,
+) {
+    let typed_return = method_ty.ret.as_ref().clone();
+    erase(tcx, def_id, &mut method_ty);
+    let cast = dest
+        .clone()
+        .filter(|_| *method_ty.ret != typed_return)
+        .map(|dest| {
+            (
+                format!("{dest}_erased"),
+                method_ty.ret.as_ref().clone(),
+                dest,
+            )
+        });
+    instructions.push(oomir::Instruction::InvokeInterface {
+        class_name,
+        method_name,
+        method_ty,
+        args,
+        dest: cast.as_ref().map(|(erased, ..)| erased.clone()).or(dest),
+        operand,
+    });
+    if let Some((erased, ty, dest)) = cast {
+        instructions.push(oomir::Instruction::Cast {
+            op: oomir::Operand::Variable { name: erased, ty },
+            ty: typed_return,
+            dest,
+        });
+    }
 }
 
 #[derive(Default)]
@@ -93,6 +160,7 @@ pub(crate) fn register_implementations<'tcx>(
         return;
     }
     data_types.foreign_methods.insert(ty, HashMap::default());
+    let mut overrides = Vec::new();
     for trait_id in candidates {
         let trait_ref = TraitRef::new(tcx, trait_id, [ty]);
         if tcx
@@ -140,7 +208,32 @@ pub(crate) fn register_implementations<'tcx>(
             }
             // Queue methods that are reachable only from Java.
             data_types.function_name(tcx, instance);
+
+            let declared = tcx.instantiate_bound_regions_with_erased(
+                tcx.fn_sig(method.def_id)
+                    .instantiate(tcx, trait_ref.args)
+                    .skip_norm_wip(),
+            );
+            let mut lower = |ty| lower1::types::ty_to_oomir_type(ty, tcx, data_types, instance);
+            let mut signature = oomir::Signature {
+                params: declared
+                    .inputs()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &ty)| (format!("arg{index}"), lower(ty)))
+                    .collect(),
+                ret: Box::new(lower(declared.output())),
+                is_static: false,
+            };
+            erase(tcx, method.def_id, &mut signature);
+            let interface = interface_name(tcx, trait_id).unwrap();
+            overrides.push(format!("{interface}#{name}{}", signature.to_string()));
         }
+    }
+    if !overrides.is_empty()
+        && let Some(oomir::DataType::Class { annotations, .. }) = data_types.get_mut(class)
+    {
+        crate::annotations::declare_java_overrides(annotations, overrides);
     }
 }
 
